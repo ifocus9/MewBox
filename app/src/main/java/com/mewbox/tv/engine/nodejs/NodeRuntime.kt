@@ -5,6 +5,7 @@ import com.fongmi.nodejs.NodeBundle
 import com.fongmi.nodejs.NodeClient
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.net.LocalMessageBridge
+import com.mewbox.tv.bean.AppMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +49,7 @@ class NodeRuntime @Inject constructor(
     fun hasCachedBundle(source: String? = null): Boolean = client.hasCachedBundle(source)
 
     private val _loading = MutableStateFlow<String?>(
-        if (isConfig(settings.currentConfigUrl)) {
+        if (settings.currentAppMode == AppMode.Video && isConfig(settings.currentConfigUrl)) {
             initialText(settings.currentConfigUrl)
         } else {
             null

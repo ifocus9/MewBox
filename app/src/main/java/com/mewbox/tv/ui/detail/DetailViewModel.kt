@@ -489,7 +489,8 @@ class DetailViewModel @Inject constructor(
             val res = repository.getDetailContent(site, vodId)
             val rawVod = res.list.firstOrNull()
             if (rawVod == null) {
-                _uiState.update { it.copy(isLoading = false, isResolvingPlay = false, error = "获取影片详情失败或已下架") }
+                val errorMsg = res.msg.ifBlank { "获取影片详情失败或已下架" }
+                _uiState.update { it.copy(isLoading = false, isResolvingPlay = false, error = errorMsg) }
                 return@launch
             }
             val vod = rawVod.copy(

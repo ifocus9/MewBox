@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mewbox.tv.BuildConfig
+import com.mewbox.tv.bean.AppMode
 import com.mewbox.tv.ui.components.SubscriptionHistoryDialog
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -66,6 +67,7 @@ fun SettingsScreen(
     /** 切换/新增订阅后立刻跳回首页：Node.js 加载 loading 由全局浮层展示在首页上 */
     onSwitchToHome: () -> Unit = {},
     onNavigateToTmdb: () -> Unit = {},
+    onSwitchToReaderMode: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -178,6 +180,21 @@ fun SettingsScreen(
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 150.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // 分组：模式切换
+            Column {
+                SettingSectionLabel("应用模式")
+                SettingCard {
+                    AppModeRow(
+                        selectedMode = AppMode.Video,
+                        onSelect = { target ->
+                            if (target == AppMode.Reader) {
+                                onSwitchToReaderMode()
+                            }
+                        },
+                    )
+                }
+            }
+
             // 分组：数据服务
             Column {
                 SettingSectionLabel("数据服务")

@@ -20,6 +20,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.net.SocketTimeoutException
 
 class PlayerStateResetAndDetailRetryTest {
 
@@ -187,5 +189,21 @@ class PlayerStateResetAndDetailRetryTest {
             PlaybackException.ERROR_CODE_TIMEOUT,
         )
         assertEquals("播放响应超时", Players.resolveFriendlyErrorMessage(plainTimeout))
+    }
+
+    @Test
+    fun siteRepository_formatDetailError_distinguishesTimeoutAndNetworkFailure() {
+        assertEquals(
+            "获取影片详情超时，请稍后重试",
+            SiteRepository.formatDetailError(SocketTimeoutException("timeout")),
+        )
+        assertEquals(
+            "获取影片详情超时，请稍后重试",
+            SiteRepository.formatDetailError(IOException("wrapped", SocketTimeoutException("read timed out"))),
+        )
+        assertEquals(
+            "网络异常，获取影片详情失败",
+            SiteRepository.formatDetailError(IOException("Node HTTP 500")),
+        )
     }
 }

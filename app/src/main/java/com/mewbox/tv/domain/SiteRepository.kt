@@ -34,6 +34,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+import java.net.SocketTimeoutException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -94,6 +95,17 @@ class SiteRepository @Inject constructor(
             maxAttempts: Int,
         ): Boolean {
             return attempt < maxAttempts && elapsedMs < DETAIL_ERROR_RETRY_MAX_ELAPSED_MS
+        }
+
+        internal fun formatDetailError(error: Exception): String {
+            var current: Throwable? = error
+            while (current != null) {
+                if (current is SocketTimeoutException) {
+                    return "获取影片详情超时，请稍后重试"
+                }
+                current = current.cause
+            }
+            return "网络异常，获取影片详情失败"
         }
     }
 
@@ -198,6 +210,7 @@ class SiteRepository @Inject constructor(
         }
         if (lastError != null) {
             Timber.e(lastError, "获取详情最终失败: ${site.name}, vodId=$vodId")
+            return@withContext Result(msg = formatDetailError(lastError))
         }
         Result()
     }

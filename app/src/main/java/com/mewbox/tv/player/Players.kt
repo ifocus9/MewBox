@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -138,8 +139,14 @@ class Players @Inject constructor(
 
         // Media3 1.9+ 默认开启 WAKE_MODE_LOCAL，但 MewBox 前台全屏已由 FLAG_KEEP_SCREEN_ON 保活且未申请 WAKE_LOCK；
         // 默认 10 秒卡死熔断对网盘 4K Remux 抖动及 HttpEofRecoveryDataSource 断点重连偏紧，适度放宽至 20 秒。
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         val player = ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NONE)
             .setStuckPlayingDetectionTimeoutMs(STUCK_PLAYING_DETECTION_TIMEOUT_MS)
             .build()

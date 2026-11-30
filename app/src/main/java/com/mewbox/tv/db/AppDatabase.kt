@@ -10,6 +10,7 @@ import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.mewbox.tv.bean.BookEntity
 import com.mewbox.tv.bean.Config
 import com.mewbox.tv.bean.History
 import com.mewbox.tv.bean.Site
@@ -139,12 +140,54 @@ interface TrackDao {
     suspend fun clear()
 }
 
-@Database(entities = [Config::class, Site::class, History::class, TrackPreference::class], version = 8, exportSchema = true)
+@Dao
+interface BookDao {
+    @Query("SELECT * FROM book ORDER BY lastReadAt DESC, addedAt DESC")
+    fun observeAll(): Flow<List<BookEntity>>
+
+    @Query("SELECT * FROM book WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<BookEntity?>
+
+    @Query("SELECT * FROM book WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): BookEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(book: BookEntity)
+
+    @Query(
+        """
+        UPDATE book
+        SET lastChapterIndex = :chapterIndex,
+            lastCharOffset = :charOffset,
+            lastTtsSentenceIndex = :ttsSentenceIndex,
+            progress = :progress,
+            lastReadAt = :lastReadAt
+        WHERE id = :bookId
+        """,
+    )
+    suspend fun updateProgress(
+        bookId: String,
+        chapterIndex: Int,
+        charOffset: Int,
+        ttsSentenceIndex: Int,
+        progress: Float,
+        lastReadAt: Long,
+    )
+
+    @Query("UPDATE book SET title = :title WHERE id = :bookId")
+    suspend fun updateTitle(bookId: String, title: String)
+
+    @Query("DELETE FROM book WHERE id = :bookId")
+    suspend fun deleteById(bookId: String)
+}
+
+@Database(entities = [Config::class, Site::class, History::class, TrackPreference::class, BookEntity::class], version = 9, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun siteDao(): SiteDao
     abstract fun configDao(): ConfigDao
     abstract fun historyDao(): HistoryDao
     abstract fun trackDao(): TrackDao
+    abstract fun bookDao(): BookDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -244,6 +287,32 @@ abstract class AppDatabase : RoomDatabase() {
                     UPDATE history
                     SET `key` = configId || '_' || siteKey || '_' || vodId
                     WHERE configId != ''
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `book` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT NOT NULL DEFAULT '',
+                        `format` TEXT NOT NULL,
+                        `filePath` TEXT NOT NULL,
+                        `coverPath` TEXT NOT NULL DEFAULT '',
+                        `chapterCount` INTEGER NOT NULL DEFAULT 0,
+                        `lastChapterIndex` INTEGER NOT NULL DEFAULT 0,
+                        `lastCharOffset` INTEGER NOT NULL DEFAULT 0,
+                        `lastTtsSentenceIndex` INTEGER NOT NULL DEFAULT 0,
+                        `progress` REAL NOT NULL DEFAULT 0.0,
+                        `fileSize` INTEGER NOT NULL DEFAULT 0,
+                        `addedAt` INTEGER NOT NULL DEFAULT 0,
+                        `lastReadAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
                     """.trimIndent()
                 )
             }

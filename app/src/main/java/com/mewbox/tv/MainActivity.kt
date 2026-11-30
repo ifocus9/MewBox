@@ -1,5 +1,6 @@
 package com.mewbox.tv
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
@@ -97,10 +98,12 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.config.VodConfig
+import com.mewbox.tv.bean.AppMode
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.domain.SiteRepository
 import com.mewbox.tv.engine.nodejs.NodeBootStage
 import com.mewbox.tv.engine.nodejs.NodeRuntime
+import com.mewbox.tv.player.Players
 import com.mewbox.tv.ui.detail.DetailScreen
 import com.mewbox.tv.ui.detail.DirectPlayScreen
 import com.mewbox.tv.ui.history.HistoryScreen
@@ -110,6 +113,9 @@ import com.mewbox.tv.ui.navbar.FloatingNavSearchButton
 import com.mewbox.tv.ui.navbar.GlassTabItem
 import com.mewbox.tv.ui.navbar.NavAxis
 import com.mewbox.tv.ui.navbar.NavMetrics
+import com.mewbox.tv.ui.reader.BookshelfScreen
+import com.mewbox.tv.ui.reader.ReaderScreen
+import com.mewbox.tv.ui.reader.setting.ReaderSettingsScreen
 import com.mewbox.tv.ui.search.SearchScreen
 import com.mewbox.tv.ui.setting.SettingsScreen
 import com.mewbox.tv.ui.setting.TmdbSettingsScreen
@@ -123,6 +129,9 @@ import com.mewbox.tv.util.AppToast
 import dagger.hilt.android.AndroidEntryPoint
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
@@ -141,9 +150,13 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var vodConfig: VodConfig
     @Inject lateinit var htmlWebController: HtmlWebController
     @Inject lateinit var settings: SettingsRepository
+    @Inject lateinit var players: Players
+
+    private val readerDeepLinkChannel = Channel<String>(Channel.BUFFERED)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        extractReaderBookId(intent)?.let { readerDeepLinkChannel.trySend(it) }
         val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         applySystemBars(settings.currentThemeMode.isDark(systemDark))
@@ -154,18 +167,40 @@ class MainActivity : ComponentActivity() {
             val themeColorArgb by settings.themeColorArgbFlow.collectAsStateWithLifecycle(
                 initialValue = settings.currentThemeColorArgb,
             )
+            val appMode by settings.appModeFlow.collectAsStateWithLifecycle(
+                initialValue = settings.currentAppMode,
+            )
             val darkTheme = themeMode.isDark(isSystemInDarkTheme())
             LaunchedEffect(darkTheme) {
                 applySystemBars(darkTheme)
             }
             MewBoxTheme(darkTheme = darkTheme, accentArgb = themeColorArgb) {
                 MainScreen(
+                    initialAppMode = remember { settings.currentAppMode },
+                    appMode = appMode,
+                    settings = settings,
                     nodeRuntime = nodeRuntime,
                     vodConfig = vodConfig,
+                    players = players,
+                    readerDeepLinks = readerDeepLinkChannel.receiveAsFlow(),
                     onSiteAction = ::runSiteAction,
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractReaderBookId(intent)?.let { readerDeepLinkChannel.trySend(it) }
+    }
+
+    private fun extractReaderBookId(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        if (data.scheme == "mewbox" && data.host == "reader") {
+            return data.lastPathSegment?.takeIf { it.isNotBlank() }
+        }
+        return null
     }
 
     private fun applySystemBars(darkTheme: Boolean) {
@@ -205,8 +240,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        lifecycleScope.launch {
-            nodeRuntime.warmUpIfNecessary()
+        // 阅读模式下全程零唤醒 Node.js 进程，彻底省电
+        if (settings.currentAppMode == AppMode.Video) {
+            lifecycleScope.launch {
+                nodeRuntime.warmUpIfNecessary()
+            }
         }
     }
 
@@ -223,32 +261,77 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun MainScreen(
+    initialAppMode: AppMode,
+    appMode: AppMode,
+    settings: SettingsRepository,
     nodeRuntime: NodeRuntime,
     vodConfig: VodConfig,
+    players: Players,
+    readerDeepLinks: Flow<String>,
     onSiteAction: (siteKey: String, action: String) -> Unit,
 ) {
     val nav = rememberNavController()
-    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val activeConfig by vodConfig.observeActiveConfig().collectAsStateWithLifecycle(initialValue = null)
 
-    // Node.js 源与订阅导入的加载进度：全程只保留一个提示，文案原地更新，避免连续 Toast 闪动
+    // Node.js 源与订阅导入的加载进度：仅在影音模式下展示
     val nodeLoadingText by nodeRuntime.loading.collectAsStateWithLifecycle()
     val importingText by vodConfig.importingText.collectAsStateWithLifecycle()
-    val globalLoadingText = nodeLoadingText ?: importingText
+    val globalLoadingText = if (appMode == AppMode.Video) (nodeLoadingText ?: importingText) else null
     LaunchedEffect(nodeRuntime) {
         nodeRuntime.results.collect { event ->
-            val isLong = event.stage == NodeBootStage.FAILED
-            AppToast.show(event.message, isLong = isLong)
+            if (settings.currentAppMode == AppMode.Video) {
+                val isLong = event.stage == NodeBootStage.FAILED
+                AppToast.show(event.message, isLong = isLong)
+            }
         }
     }
     LaunchedEffect(vodConfig) {
         vodConfig.subscriptionMessages.collect { message ->
-            AppToast.show(message)
+            if (settings.currentAppMode == AppMode.Video) {
+                AppToast.show(message)
+            }
+        }
+    }
+    LaunchedEffect(readerDeepLinks) {
+        readerDeepLinks.collect { bookId ->
+            nav.navigate("reader/${Uri.encode(bookId)}") {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    val switchAppMode: (AppMode) -> Unit = { target ->
+        scope.launch {
+            when (target) {
+                AppMode.Reader -> {
+                    players.pause()
+                    nodeRuntime.cancelLoading()
+                    if (!nodeRuntime.shouldKeepAliveOnExit()) {
+                        nodeRuntime.clear()
+                    } else {
+                        AppToast.show("已保留 T4 共享服务，如需彻底省电请在影音模式关闭")
+                    }
+                    settings.setAppMode(AppMode.Reader)
+                    nav.navigate("bookshelf") {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
+                AppMode.Video -> {
+                    settings.setAppMode(AppMode.Video)
+                    nav.navigate("main") {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                    nodeRuntime.warmUpIfNecessary()
+                }
+            }
         }
     }
 
     // Node.js 加载浮层展示期间：系统返回打断后台加载（远端订阅卡住时可手动中断换源），不触发页面级返回
-    BackHandler(enabled = nodeLoadingText != null) {
+    BackHandler(enabled = appMode == AppMode.Video && nodeLoadingText != null) {
         nodeRuntime.cancelLoading()
         AppToast.show("已打断加载，可切换其他订阅源")
     }
@@ -293,9 +376,13 @@ private fun MainScreen(
                 }
             }
 
+            val startDest = remember(initialAppMode) {
+                if (initialAppMode == AppMode.Reader) "bookshelf" else "main"
+            }
+
             NavHost(
                 navController = nav,
-                startDestination = "main",
+                startDestination = startDest,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 composable(
@@ -324,8 +411,39 @@ private fun MainScreen(
                             onNavigateToSearch = navigateToSearch,
                             onNavigateToPlayFromHistory = navigateToPlayFromHistory,
                             onNavigateToTmdb = { nav.navigate("tmdb_settings") },
+                            onSwitchToReaderMode = { switchAppMode(AppMode.Reader) },
                         )
                     }
+                }
+                composable(route = "bookshelf") {
+                    BookshelfScreen(
+                        onOpenBook = { bookId ->
+                            nav.navigate("reader/${Uri.encode(bookId)}")
+                        },
+                        onOpenSettings = {
+                            nav.navigate("reader_settings")
+                        },
+                    )
+                }
+                composable(route = "reader_settings") {
+                    ReaderSettingsScreen(
+                        onBack = { nav.popBackStack() },
+                        onSwitchToVideoMode = { switchAppMode(AppMode.Video) },
+                    )
+                }
+                composable(
+                    route = "reader/{bookId}",
+                    arguments = listOf(
+                        navArgument("bookId") { type = NavType.StringType },
+                    ),
+                    deepLinks = listOf(
+                        navDeepLink { uriPattern = "mewbox://reader/{bookId}" },
+                    ),
+                ) {
+                    ReaderScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenSettings = { nav.navigate("reader_settings") },
+                    )
                 }
                 composable(route = "settings") {
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -333,6 +451,7 @@ private fun MainScreen(
                         SettingsScreen(
                             onSwitchToHome = { nav.popBackStack("main", inclusive = false) },
                             onNavigateToTmdb = { nav.navigate("tmdb_settings") },
+                            onSwitchToReaderMode = { switchAppMode(AppMode.Reader) },
                         )
                     }
                 }
@@ -519,6 +638,7 @@ private fun MainTabScreen(
     onNavigateToSearch: (String) -> Unit,
     onNavigateToPlayFromHistory: (String, String, String, String) -> Unit,
     onNavigateToTmdb: () -> Unit,
+    onSwitchToReaderMode: () -> Unit,
 ) {
     val pagerState = rememberPagerState(pageCount = { Tab.entries.size })
     val scope = rememberCoroutineScope()
@@ -605,6 +725,7 @@ private fun MainTabScreen(
                                 scope.launch { pagerState.animateScrollToPage(0) }
                             },
                             onNavigateToTmdb = onNavigateToTmdb,
+                            onSwitchToReaderMode = onSwitchToReaderMode,
                         )
                     }
                 }

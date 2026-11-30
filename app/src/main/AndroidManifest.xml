@@ -46,5 +46,10 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback"
             android:process=":nodejs" />
+
+        <service
+            android:name=".reader.tts.ReaderTtsService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

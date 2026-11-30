@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.mewbox.tv.api.net.HostMapping
+import com.mewbox.tv.bean.AppMode
 import com.mewbox.tv.bean.ThemeColor
 import com.mewbox.tv.bean.ThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -39,6 +40,7 @@ class SettingsRepository internal constructor(
     private val doubanUidKey = stringPreferencesKey("douban_uid")
     private val themeModeKey = stringPreferencesKey("theme_mode")
     private val themeColorKey = stringPreferencesKey("theme_color")
+    private val appModeKey = stringPreferencesKey("app_mode")
 
     /** 选集「精简」开关：全局记忆，详情页抽屉与全屏选集面板共用（对齐 MewPlayer）。 */
     private val compactEpisodeKey = booleanPreferencesKey("compact_episode_title")
@@ -66,6 +68,7 @@ class SettingsRepository internal constructor(
     val doubanUidFlow: Flow<String> = store.data.map { it[doubanUidKey].orEmpty() }
     val themeModeFlow: Flow<ThemeMode> = store.data.map { ThemeMode.fromStorage(it[themeModeKey]) }
     val themeColorArgbFlow: Flow<Int> = store.data.map { ThemeColor.fromStorage(it[themeColorKey]) }
+    val appModeFlow: Flow<AppMode> = store.data.map { AppMode.fromStorage(it[appModeKey]) }
     val compactEpisodeTitleFlow: Flow<Boolean> = store.data.map { it[compactEpisodeKey] ?: false }
     val tmdbEpisodeCardsFlow: Flow<Boolean> = store.data.map { it[tmdbEpisodeCardsKey] ?: true }
     val searchHistoryFlow: Flow<List<String>> = store.data.map { prefs ->
@@ -90,6 +93,10 @@ class SettingsRepository internal constructor(
     var currentThemeColorArgb: Int = ThemeColor.DEFAULT_ARGB
         private set
 
+    @Volatile
+    var currentAppMode: AppMode = AppMode.Video
+        private set
+
     private fun parseSearchHistory(raw: String): List<String> {
         if (raw.isBlank()) return emptyList()
         return runCatching {
@@ -107,6 +114,7 @@ class SettingsRepository internal constructor(
         tmdbEpisodeCards = prefs[tmdbEpisodeCardsKey] ?: true
         currentThemeMode = ThemeMode.fromStorage(prefs[themeModeKey])
         currentThemeColorArgb = ThemeColor.fromStorage(prefs[themeColorKey])
+        currentAppMode = AppMode.fromStorage(prefs[appModeKey])
         searchHistory = parseSearchHistory(prefs[searchHistoryKey].orEmpty())
         // 容错处理：若残留废弃的 10.0.2.2 模拟器旧映射，自动清除，优先使用 App 本地内置 Node.js 服务
         if (saved == "10.0.2.2") {
@@ -170,6 +178,11 @@ class SettingsRepository internal constructor(
         val normalized = ThemeColor.normalizeArgb(argb)
         currentThemeColorArgb = normalized
         store.edit { it[themeColorKey] = ThemeColor.toHexRgb(normalized) }
+    }
+
+    suspend fun setAppMode(mode: AppMode) {
+        currentAppMode = mode
+        store.edit { it[appModeKey] = mode.storageValue }
     }
 
     suspend fun addSearchHistory(keyword: String) {

@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mewbox.tv.bean.AppMode
 import com.mewbox.tv.bean.ThemeMode
 import com.mewbox.tv.ui.theme.MewBoxTheme
 
@@ -219,6 +220,92 @@ fun ThemeModeRow(
                         Text(
                             text = mode.label,
                             fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = labelColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 应用模式内联两段切换行：【影音模式】【阅读模式】
+ */
+@Composable
+fun AppModeRow(
+    selectedMode: AppMode,
+    onSelect: (AppMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val modes = AppMode.entries
+    val selectedIndex = modes.indexOf(selectedMode).coerceAtLeast(0)
+    val capsule = RoundedCornerShape(percent = 50)
+    val slide by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "AppModeSlide",
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "使用模式",
+            fontSize = 16.sp,
+            color = TextPrimary,
+            fontWeight = FontWeight.Normal,
+        )
+        Spacer(Modifier.weight(1f))
+        BoxWithConstraints(
+            modifier = Modifier
+                .width(186.dp)
+                .height(34.dp)
+                .clip(capsule)
+                .background(MaterialTheme.colorScheme.surfaceVariant, capsule)
+                .padding(3.dp),
+        ) {
+            val segmentWidth = maxWidth / modes.size
+            Box(
+                modifier = Modifier
+                    .offset(x = segmentWidth * slide)
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.primary, capsule),
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                modes.forEach { mode ->
+                    val isSelected = mode == selectedMode
+                    val labelColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = tween(durationMillis = 180),
+                        label = "AppModeLabel_${mode.storageValue}",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(capsule)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClickLabel = mode.label,
+                            ) { onSelect(mode) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = mode.label,
+                            fontSize = 12.5.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             color = labelColor,
                             maxLines = 1,

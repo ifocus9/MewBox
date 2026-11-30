@@ -8,6 +8,7 @@ import com.mewbox.tv.api.net.HostMapping
 import com.mewbox.tv.api.net.SSLCompat
 import com.mewbox.tv.catvod.SpiderLoader
 import com.mewbox.tv.db.AppDatabase
+import com.mewbox.tv.db.BookDao
 import com.mewbox.tv.db.ConfigDao
 import com.mewbox.tv.db.HistoryDao
 import com.mewbox.tv.db.SiteDao
@@ -97,6 +98,7 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
             )
             .fallbackToDestructiveMigration()
             .build()
@@ -105,6 +107,7 @@ object DatabaseModule {
     @Provides fun configDao(db: AppDatabase): ConfigDao = db.configDao()
     @Provides fun historyDao(db: AppDatabase): HistoryDao = db.historyDao()
     @Provides fun trackDao(db: AppDatabase): TrackDao = db.trackDao()
+    @Provides fun bookDao(db: AppDatabase): BookDao = db.bookDao()
 }
 
 /** 引擎注册：新增 Node.js / QuickJS 引擎时只需在此再加一个 @IntoSet 绑定。 */
