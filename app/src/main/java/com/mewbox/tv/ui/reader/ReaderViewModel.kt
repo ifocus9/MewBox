@@ -360,6 +360,25 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch { readerSettingsRepository.setTtsEngine(engine) }
     }
 
+    fun cycleTtsRate() {
+        val currentRate = ttsController.state.value.rate
+        val nextRate = when {
+            currentRate < 1.15f -> 1.2f
+            currentRate < 1.45f -> 1.5f
+            currentRate < 1.95f -> 2.0f
+            else -> 1.0f
+        }
+        setTtsRate(nextRate)
+    }
+
+    fun cycleTtsEngine(): TtsEngineType {
+        val entries = TtsEngineType.entries
+        val current = ttsController.state.value.engineType
+        val next = entries[(entries.indexOf(current) + 1) % entries.size]
+        setTtsEngine(next)
+        return next
+    }
+
     fun setFontSizeSp(size: Float) {
         viewModelScope.launch { readerSettingsRepository.setFontSizeSp(size) }
     }

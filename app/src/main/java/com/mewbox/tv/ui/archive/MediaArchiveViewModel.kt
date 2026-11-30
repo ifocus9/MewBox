@@ -14,21 +14,30 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.ZoneId
 import javax.inject.Inject
 
 enum class ArchiveStatusFilter(val label: String) {
     All("全部"),
-    Completed("已完成"),
     InProgress("进行中"),
+    Completed("已完成"),
 }
 
-data class ArchiveStats(
-    val completedTotal: Int = 0,
-    val completedThisYear: Int = 0,
-    val inProgressCount: Int = 0,
-)
+enum class ArchiveSortMode(val label: String) {
+    Time("按时间"),
+    Progress("按进度"),
+}
+
+data class ArchiveCounts(
+    val total: Int = 0,
+    val inProgress: Int = 0,
+    val completed: Int = 0,
+) {
+    fun countFor(filter: ArchiveStatusFilter): Int = when (filter) {
+        ArchiveStatusFilter.All -> total
+        ArchiveStatusFilter.InProgress -> inProgress
+        ArchiveStatusFilter.Completed -> completed
+    }
+}
 
 data class MediaArchiveUiState(
     val watchRecords: List<WatchRecordEntity> = emptyList(),
@@ -36,22 +45,44 @@ data class MediaArchiveUiState(
     val localBookByHash: Map<String, BookEntity> = emptyMap(),
     val watchFilter: ArchiveStatusFilter = ArchiveStatusFilter.All,
     val readingFilter: ArchiveStatusFilter = ArchiveStatusFilter.All,
-    val watchStats: ArchiveStats = ArchiveStats(),
-    val readingStats: ArchiveStats = ArchiveStats(),
+    val watchSort: ArchiveSortMode = ArchiveSortMode.Time,
+    val readingSort: ArchiveSortMode = ArchiveSortMode.Time,
+    val watchCounts: ArchiveCounts = ArchiveCounts(),
+    val readingCounts: ArchiveCounts = ArchiveCounts(),
     val message: String? = null,
 ) {
     val filteredWatchRecords: List<WatchRecordEntity>
-        get() = when (watchFilter) {
-            ArchiveStatusFilter.All -> watchRecords
-            ArchiveStatusFilter.Completed -> watchRecords.filter { it.status == WatchRecordEntity.STATUS_WATCHED }
-            ArchiveStatusFilter.InProgress -> watchRecords.filter { it.status == WatchRecordEntity.STATUS_WATCHING }
+        get() {
+            val filtered = when (watchFilter) {
+                ArchiveStatusFilter.All -> watchRecords
+                ArchiveStatusFilter.InProgress -> watchRecords.filter { it.status == WatchRecordEntity.STATUS_WATCHING }
+                ArchiveStatusFilter.Completed -> watchRecords.filter { it.status == WatchRecordEntity.STATUS_WATCHED }
+            }
+            return when (watchSort) {
+                ArchiveSortMode.Time -> filtered
+                ArchiveSortMode.Progress -> filtered.sortedWith(
+                    compareByDescending<WatchRecordEntity> { it.progress }
+                        .thenByDescending { it.lastWatchedAt }
+                        .thenByDescending { it.updatedAt },
+                )
+            }
         }
 
     val filteredReadingRecords: List<ReadingRecordEntity>
-        get() = when (readingFilter) {
-            ArchiveStatusFilter.All -> readingRecords
-            ArchiveStatusFilter.Completed -> readingRecords.filter { it.status == ReadingRecordEntity.STATUS_FINISHED }
-            ArchiveStatusFilter.InProgress -> readingRecords.filter { it.status == ReadingRecordEntity.STATUS_READING }
+        get() {
+            val filtered = when (readingFilter) {
+                ArchiveStatusFilter.All -> readingRecords
+                ArchiveStatusFilter.InProgress -> readingRecords.filter { it.status == ReadingRecordEntity.STATUS_READING }
+                ArchiveStatusFilter.Completed -> readingRecords.filter { it.status == ReadingRecordEntity.STATUS_FINISHED }
+            }
+            return when (readingSort) {
+                ArchiveSortMode.Time -> filtered
+                ArchiveSortMode.Progress -> filtered.sortedWith(
+                    compareByDescending<ReadingRecordEntity> { it.progress }
+                        .thenByDescending { it.lastReadAt }
+                        .thenByDescending { it.updatedAt },
+                )
+            }
         }
 }
 
@@ -63,14 +94,40 @@ class MediaArchiveViewModel @Inject constructor(
 
     private val watchFilterFlow = MutableStateFlow(ArchiveStatusFilter.All)
     private val readingFilterFlow = MutableStateFlow(ArchiveStatusFilter.All)
+    private val watchSortFlow = MutableStateFlow(ArchiveSortMode.Time)
+    private val readingSortFlow = MutableStateFlow(ArchiveSortMode.Time)
     private val messageFlow = MutableStateFlow<String?>(null)
+
+    private data class ArchiveControls(
+        val watchFilter: ArchiveStatusFilter,
+        val readingFilter: ArchiveStatusFilter,
+        val watchSort: ArchiveSortMode,
+        val readingSort: ArchiveSortMode,
+        val message: String?,
+    )
+
+    private val controlsFlow = combine(
+        watchFilterFlow,
+        readingFilterFlow,
+        watchSortFlow,
+        readingSortFlow,
+        messageFlow,
+    ) { wf, rf, ws, rs, msg ->
+        ArchiveControls(
+            watchFilter = wf,
+            readingFilter = rf,
+            watchSort = ws,
+            readingSort = rs,
+            message = msg,
+        )
+    }
 
     val uiState: StateFlow<MediaArchiveUiState> = combine(
         archiveRepository.observeWatchRecords(),
         archiveRepository.observeReadingRecords(),
         bookRepository.observeBooks(),
-        combine(watchFilterFlow, readingFilterFlow, messageFlow) { wf, rf, msg -> Triple(wf, rf, msg) },
-    ) { watches, readings, books, (wf, rf, msg) ->
+        controlsFlow,
+    ) { watches, readings, books, controls ->
         val bookByHash = LinkedHashMap<String, BookEntity>(books.size)
         for (book in books) {
             if (book.contentHash.isNotBlank() && !bookByHash.containsKey(book.contentHash)) {
@@ -81,11 +138,13 @@ class MediaArchiveViewModel @Inject constructor(
             watchRecords = watches,
             readingRecords = readings,
             localBookByHash = bookByHash,
-            watchFilter = wf,
-            readingFilter = rf,
-            watchStats = computeWatchStats(watches),
-            readingStats = computeReadingStats(readings),
-            message = msg,
+            watchFilter = controls.watchFilter,
+            readingFilter = controls.readingFilter,
+            watchSort = controls.watchSort,
+            readingSort = controls.readingSort,
+            watchCounts = computeCounts(watches) { it.status == WatchRecordEntity.STATUS_WATCHED },
+            readingCounts = computeCounts(readings) { it.status == ReadingRecordEntity.STATUS_FINISHED },
+            message = controls.message,
         )
     }.stateIn(
         viewModelScope,
@@ -101,10 +160,76 @@ class MediaArchiveViewModel @Inject constructor(
         readingFilterFlow.value = filter
     }
 
+    fun toggleWatchSort() {
+        watchSortFlow.value = if (watchSortFlow.value == ArchiveSortMode.Time) {
+            ArchiveSortMode.Progress
+        } else {
+            ArchiveSortMode.Time
+        }
+    }
+
+    fun toggleReadingSort() {
+        readingSortFlow.value = if (readingSortFlow.value == ArchiveSortMode.Time) {
+            ArchiveSortMode.Progress
+        } else {
+            ArchiveSortMode.Time
+        }
+    }
+
+    fun setWatchRecordStatus(id: String, watched: Boolean) {
+        viewModelScope.launch {
+            if (archiveRepository.setWatchRecordStatus(id, watched)) {
+                messageFlow.value = if (watched) "已标记为已看" else "已改为在看"
+            }
+        }
+    }
+
+    fun setReadingRecordStatus(id: String, finished: Boolean) {
+        viewModelScope.launch {
+            if (archiveRepository.setReadingRecordStatus(id, finished)) {
+                messageFlow.value = if (finished) "已标记为已读" else "已改为在读"
+            }
+        }
+    }
+
+    fun markWatchRecordsWatched(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val updated = archiveRepository.setWatchRecordsStatus(ids, watched = true)
+            messageFlow.value = if (updated > 0) {
+                "已将 $updated 项标记为已看"
+            } else {
+                "所选记录均已是已看状态"
+            }
+        }
+    }
+
+    fun markReadingRecordsFinished(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val updated = archiveRepository.setReadingRecordsStatus(ids, finished = true)
+            messageFlow.value = if (updated > 0) {
+                "已将 $updated 项标记为已读"
+            } else {
+                "所选记录均已是已读状态"
+            }
+        }
+    }
+
     fun deleteWatchRecord(id: String) {
         viewModelScope.launch {
             archiveRepository.deleteWatchRecord(id)
             messageFlow.value = "已删除观影记录"
+        }
+    }
+
+    fun deleteWatchRecords(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val deleted = archiveRepository.deleteWatchRecords(ids)
+            if (deleted > 0) {
+                messageFlow.value = "已删除 $deleted 条观影记录"
+            }
         }
     }
 
@@ -115,60 +240,33 @@ class MediaArchiveViewModel @Inject constructor(
         }
     }
 
+    fun deleteReadingRecords(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val deleted = archiveRepository.deleteReadingRecords(ids)
+            if (deleted > 0) {
+                messageFlow.value = "已删除 $deleted 条阅读记录"
+            }
+        }
+    }
+
     fun consumeMessage() {
         messageFlow.value = null
     }
 
-    private fun computeWatchStats(records: List<WatchRecordEntity>): ArchiveStats {
-        val currentYear = Instant.now().atZone(ZoneId.systemDefault()).year
+    private inline fun <T> computeCounts(
+        records: List<T>,
+        isCompleted: (T) -> Boolean,
+    ): ArchiveCounts {
         var completed = 0
-        var thisYear = 0
         var inProgress = 0
         for (item in records) {
-            if (item.status == WatchRecordEntity.STATUS_WATCHED) {
-                completed++
-                val ts = item.finishedAt.takeIf { it > 0L } ?: item.lastWatchedAt
-                if (ts > 0L && yearOf(ts, item.timezoneId) == currentYear) {
-                    thisYear++
-                }
-            } else {
-                inProgress++
-            }
+            if (isCompleted(item)) completed++ else inProgress++
         }
-        return ArchiveStats(
-            completedTotal = completed,
-            completedThisYear = thisYear,
-            inProgressCount = inProgress,
+        return ArchiveCounts(
+            total = records.size,
+            inProgress = inProgress,
+            completed = completed,
         )
-    }
-
-    private fun computeReadingStats(records: List<ReadingRecordEntity>): ArchiveStats {
-        val currentYear = Instant.now().atZone(ZoneId.systemDefault()).year
-        var completed = 0
-        var thisYear = 0
-        var inProgress = 0
-        for (item in records) {
-            if (item.status == ReadingRecordEntity.STATUS_FINISHED) {
-                completed++
-                val ts = item.finishedAt.takeIf { it > 0L } ?: item.lastReadAt
-                if (ts > 0L && yearOf(ts, item.timezoneId) == currentYear) {
-                    thisYear++
-                }
-            } else {
-                inProgress++
-            }
-        }
-        return ArchiveStats(
-            completedTotal = completed,
-            completedThisYear = thisYear,
-            inProgressCount = inProgress,
-        )
-    }
-
-    private fun yearOf(epochMs: Long, timezoneId: String): Int {
-        val zone = runCatching {
-            if (timezoneId.isNotBlank()) ZoneId.of(timezoneId) else ZoneId.systemDefault()
-        }.getOrDefault(ZoneId.systemDefault())
-        return Instant.ofEpochMilli(epochMs).atZone(zone).year
     }
 }

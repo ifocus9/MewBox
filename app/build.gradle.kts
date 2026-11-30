@@ -12,8 +12,8 @@ plugins {
 // ==========================================
 // 个人自用极简版本控制
 // ==========================================
-val appVersionCode = 10
-val appVersionName = "1.4.0"
+val appVersionCode = 13
+val appVersionName = "1.5.2"
 
 // 构建时间戳（例如 202611041147）
 val buildTimestamp = LocalDateTime.now()

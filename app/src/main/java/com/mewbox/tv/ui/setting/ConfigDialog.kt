@@ -2,54 +2,36 @@ package com.mewbox.tv.ui.setting
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -57,7 +39,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mewbox.tv.ui.components.LocalMewOverlayDismiss
 import com.mewbox.tv.ui.components.MewOverlayVariant
+import com.mewbox.tv.ui.components.MewSheetActionRow
 import com.mewbox.tv.ui.components.MewSheetShell
+import com.mewbox.tv.ui.components.MewSheetTextField
 import com.mewbox.tv.ui.components.OverlayTokens
 
 /**
@@ -132,7 +116,7 @@ fun ConfigDialog(
             Spacer(Modifier.height(14.dp))
 
             if (isEdit) {
-                ConfigInputSlot(
+                MewSheetTextField(
                     label = "订阅名称",
                     value = name,
                     onValueChange = { name = it },
@@ -141,26 +125,11 @@ fun ConfigDialog(
                     keyboardActions = KeyboardActions(
                         onNext = { focusManager.moveFocus(FocusDirection.Down) },
                     ),
-                    trailingContent = {
-                        if (name.isNotEmpty()) {
-                            IconButton(
-                                onClick = { name = "" },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "清除名称",
-                                    tint = OverlayTokens.TextSecondary,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
-                        }
-                    },
                 )
                 Spacer(Modifier.height(12.dp))
             }
 
-            ConfigInputSlot(
+            MewSheetTextField(
                 label = if (isEdit) "订阅地址" else null,
                 value = addressDisplay,
                 onValueChange = { value ->
@@ -217,135 +186,26 @@ fun ConfigDialog(
 
             Spacer(Modifier.height(18.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = dismiss,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = OverlayTokens.SheetItemBg,
-                        contentColor = OverlayTokens.OutlinedText,
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                ) {
-                    Text("取消", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                }
-
-                Button(
-                    onClick = {
-                        val pickedUri = pickedUriString?.let { Uri.parse(it) }
-                        val confirmUrl = when {
-                            pickedUri != null -> ""
-                            keepingExistingLocal -> initialUrl
-                            else -> urlText.trim()
-                        }
-                        val confirmName = when {
-                            pickedUri != null -> name.trim().ifBlank { pickedFileName }
-                            keepingExistingLocal -> name.trim().ifBlank { initialName.ifBlank { "本地订阅" } }
-                            else -> name.trim()
-                        }
-                        onConfirm(confirmUrl, confirmName, pickedUri)
-                    },
-                    enabled = canConfirm,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                        disabledContentColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f),
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                ) {
-                    Text("确定", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConfigInputSlot(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    label: String? = null,
-    readOnly: Boolean = false,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
-    trailingContent: @Composable () -> Unit = {},
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused && !readOnly) primaryColor.copy(alpha = 0.55f) else Color.Transparent,
-        animationSpec = tween(durationMillis = 160),
-        label = "configInputBorder",
-    )
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        if (!label.isNullOrBlank()) {
-            Text(
-                text = label,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = OverlayTokens.TextPrimary,
+            MewSheetActionRow(
+                confirmText = "确定",
+                onConfirm = {
+                    val pickedUri = pickedUriString?.let { Uri.parse(it) }
+                    val confirmUrl = when {
+                        pickedUri != null -> ""
+                        keepingExistingLocal -> initialUrl
+                        else -> urlText.trim()
+                    }
+                    val confirmName = when {
+                        pickedUri != null -> name.trim().ifBlank { pickedFileName }
+                        keepingExistingLocal -> name.trim().ifBlank { initialName.ifBlank { "本地订阅" } }
+                        else -> name.trim()
+                    }
+                    onConfirm(confirmUrl, confirmName, pickedUri)
+                },
+                onCancel = dismiss,
+                confirmEnabled = canConfirm,
+                modifier = Modifier.padding(bottom = 16.dp),
             )
-            Spacer(Modifier.height(7.dp))
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 46.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(OverlayTokens.SheetItemBg)
-                .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-                .padding(start = 14.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        color = OverlayTokens.TextSecondary,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                    )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    readOnly = readOnly,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = OverlayTokens.TextPrimary,
-                        fontSize = 14.sp,
-                    ),
-                    cursorBrush = SolidColor(primaryColor),
-                    keyboardOptions = keyboardOptions,
-                    keyboardActions = keyboardActions,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { isFocused = it.isFocused },
-                )
-            }
-            trailingContent()
         }
     }
 }

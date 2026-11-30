@@ -125,10 +125,6 @@ class ReaderSettingsViewModel @Inject constructor(
         viewModelScope.launch { readerSettingsRepository.setSystemTtsEnginePkg(pkg) }
     }
 
-    fun setTtsRate(rate: Float) {
-        viewModelScope.launch { readerSettingsRepository.setTtsRate(rate) }
-    }
-
     fun saveOpenAiConfig(config: OpenAiTtsConfig) {
         viewModelScope.launch {
             readerSettingsRepository.setOpenAiConfig(config)

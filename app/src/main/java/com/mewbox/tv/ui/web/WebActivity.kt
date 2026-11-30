@@ -51,7 +51,6 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -74,6 +73,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.bean.WebOptions
+import com.mewbox.tv.ui.components.MewProgressBar
 import com.mewbox.tv.ui.theme.DARK_WINDOW_BG_ARGB
 import com.mewbox.tv.ui.theme.LIGHT_WINDOW_BG_ARGB
 import com.mewbox.tv.ui.theme.MewBoxTheme
@@ -398,12 +398,9 @@ private fun WebScreen(
                         enter = fadeIn(),
                         exit = fadeOut(),
                     ) {
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.5.dp),
-                            color = MaterialTheme.colorScheme.primary,
+                        MewProgressBar(
+                            progress = progress,
+                            modifier = Modifier.fillMaxWidth(),
                             trackColor = Color.Transparent,
                         )
                     }

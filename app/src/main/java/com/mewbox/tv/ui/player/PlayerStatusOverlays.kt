@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +59,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mewbox.tv.player.Players
+import com.mewbox.tv.ui.components.MewProgressBar
 import com.mewbox.tv.ui.theme.MewBoxTheme
 import kotlin.math.roundToInt
 
@@ -301,12 +301,10 @@ internal fun BoxScope.PlayerGestureHud(
             modifier = Modifier.size(20.dp),
         )
         Spacer(modifier = Modifier.width(8.dp))
-        LinearProgressIndicator(
-            progress = { currentBrightness },
-            modifier = Modifier
-                .width(96.dp)
-                .height(4.dp)
-                .clip(CircleShape),
+        MewProgressBar(
+            progress = currentBrightness,
+            modifier = Modifier.width(96.dp),
+            height = 3.dp,
             color = Color.White,
             trackColor = Color.White.copy(alpha = 0.28f),
         )
@@ -336,12 +334,10 @@ internal fun BoxScope.PlayerGestureHud(
             modifier = Modifier.size(20.dp),
         )
         Spacer(modifier = Modifier.width(8.dp))
-        LinearProgressIndicator(
-            progress = { currentVolumeRatio },
-            modifier = Modifier
-                .width(96.dp)
-                .height(4.dp)
-                .clip(CircleShape),
+        MewProgressBar(
+            progress = currentVolumeRatio,
+            modifier = Modifier.width(96.dp),
+            height = 3.dp,
             color = Color.White,
             trackColor = Color.White.copy(alpha = 0.28f),
         )

@@ -25,7 +25,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,6 +57,7 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import com.mewbox.tv.api.douban.DoubanApi
 import com.mewbox.tv.api.douban.WishItem
+import com.mewbox.tv.ui.components.MewIndeterminateProgressBar
 import com.mewbox.tv.api.douban.WishStatus
 import com.mewbox.tv.api.douban.WishUiState
 import com.mewbox.tv.ui.components.LoadingState
@@ -168,12 +168,10 @@ private fun WishList(
     Column(modifier = modifier.fillMaxSize()) {
         // 同步中顶部细进度条（不抢焦点），已加载列表保持可见
         if (state.status == WishStatus.Refreshing) {
-            LinearProgressIndicator(
+            MewIndeterminateProgressBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
         }
         LazyColumn(

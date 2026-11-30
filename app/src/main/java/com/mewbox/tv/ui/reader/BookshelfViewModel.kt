@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mewbox.tv.api.config.ReaderSettingsRepository
 import com.mewbox.tv.bean.BookEntity
+import com.mewbox.tv.bean.BookshelfFilter
 import com.mewbox.tv.bean.BookshelfLayoutMode
 import com.mewbox.tv.bean.TtsUiState
 import com.mewbox.tv.domain.book.BookRepository
@@ -14,16 +15,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class BookshelfUiState(
+    /** DAO 原始顺序（最近阅读优先），供空状态判断、计数与听书浮条使用 */
     val books: List<BookEntity> = emptyList(),
+    /** 「在读」书脊：固定只按最近阅读排，最多 5 本 */
+    val readingBooks: List<BookEntity> = emptyList(),
+    /** 筛选后的书单：固定按最近阅读优先 */
+    val filteredBooks: List<BookEntity> = emptyList(),
     val chapterTitles: Map<String, String> = emptyMap(),
     val layoutMode: BookshelfLayoutMode = BookshelfLayoutMode.Grid,
+    val filterMode: BookshelfFilter = BookshelfFilter.All,
     val importing: Boolean = false,
     val message: String? = null,
 )
@@ -37,17 +43,36 @@ class BookshelfViewModel @Inject constructor(
 
     private val transient = MutableStateFlow(Pair(false, null as String?))
     private val chapterTitlesFlow = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val filterFlow = MutableStateFlow(BookshelfFilter.All)
 
     val uiState: StateFlow<BookshelfUiState> = combine(
         bookRepository.observeBooks(),
         chapterTitlesFlow,
-        readerSettingsRepository.settingsFlow.map { it.bookshelfLayout },
+        readerSettingsRepository.settingsFlow,
+        filterFlow,
         transient,
-    ) { books, titles, layoutMode, (importing, message) ->
+    ) { books, titles, settings, filter, (importing, message) ->
+        // 最近阅读顺序：与 BookDao 的 ORDER BY lastReadAt DESC, addedAt DESC 保持一致
+        val recentOrder = books.sortedWith(
+            compareByDescending<BookEntity> { it.lastReadAt }
+                .thenByDescending { it.addedAt }
+        )
+        // 「在读」固定只按最近阅读，最多 5 本
+        val inProgress = recentOrder.filter { it.progress > 0f && it.progress < 1f }
+        val reading = inProgress.take(5)
+        val filtered = when (filter) {
+            BookshelfFilter.All -> recentOrder
+            BookshelfFilter.Reading -> recentOrder.filter { it.progress > 0f && it.progress < 1f }
+            BookshelfFilter.Unread -> recentOrder.filter { it.progress <= 0f }
+            BookshelfFilter.Finished -> recentOrder.filter { it.progress >= 1f }
+        }
         BookshelfUiState(
-            books = books,
+            books = recentOrder,
+            readingBooks = reading,
+            filteredBooks = filtered,
             chapterTitles = titles,
-            layoutMode = layoutMode,
+            layoutMode = settings.bookshelfLayout,
+            filterMode = filter,
             importing = importing,
             message = message,
         )
@@ -84,6 +109,10 @@ class BookshelfViewModel @Inject constructor(
         viewModelScope.launch {
             readerSettingsRepository.setBookshelfLayout(next)
         }
+    }
+
+    fun setFilterMode(filter: BookshelfFilter) {
+        filterFlow.value = filter
     }
 
     fun startOrToggleBookTts(book: BookEntity) {

@@ -205,6 +205,58 @@ object ArchiveRules {
             updatedAt = nowMs,
         )
     }
+
+    /** 手动修正观影记录的完成状态，保留原有进度与统计数据 */
+    fun applyManualWatchStatus(
+        record: WatchRecordEntity,
+        watched: Boolean,
+        nowMs: Long,
+    ): WatchRecordEntity? {
+        val targetStatus = if (watched) {
+            WatchRecordEntity.STATUS_WATCHED
+        } else {
+            WatchRecordEntity.STATUS_WATCHING
+        }
+        if (record.status == targetStatus) return null
+        val nextFinishedAt = if (watched) {
+            record.finishedAt.takeIf { it > 0L }
+                ?: record.lastWatchedAt.takeIf { it > 0L }
+                ?: nowMs
+        } else {
+            0L
+        }
+        return record.copy(
+            status = targetStatus,
+            finishedAt = nextFinishedAt,
+            updatedAt = nowMs,
+        )
+    }
+
+    /** 手动修正阅读记录的完成状态，保留原有进度与统计数据 */
+    fun applyManualReadingStatus(
+        record: ReadingRecordEntity,
+        finished: Boolean,
+        nowMs: Long,
+    ): ReadingRecordEntity? {
+        val targetStatus = if (finished) {
+            ReadingRecordEntity.STATUS_FINISHED
+        } else {
+            ReadingRecordEntity.STATUS_READING
+        }
+        if (record.status == targetStatus) return null
+        val nextFinishedAt = if (finished) {
+            record.finishedAt.takeIf { it > 0L }
+                ?: record.lastReadAt.takeIf { it > 0L }
+                ?: nowMs
+        } else {
+            0L
+        }
+        return record.copy(
+            status = targetStatus,
+            finishedAt = nextFinishedAt,
+            updatedAt = nowMs,
+        )
+    }
 }
 
 /**
@@ -417,35 +469,101 @@ class ArchiveRepository @Inject constructor(
         webDavConfigRepository.markArchiveDirty()
     }
 
-    suspend fun deleteWatchRecord(id: String) = withContext(Dispatchers.IO) {
+    suspend fun setWatchRecordStatus(id: String, watched: Boolean): Boolean =
+        setWatchRecordsStatus(listOf(id), watched) > 0
+
+    suspend fun setWatchRecordsStatus(ids: Collection<String>, watched: Boolean): Int = withContext(Dispatchers.IO) {
+        val uniqueIds = ids.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return@withContext 0
         val nowMs = System.currentTimeMillis()
+        val updatedList = uniqueIds.mapNotNull { id ->
+            watchRecordDao.getById(id)?.let { current ->
+                ArchiveRules.applyManualWatchStatus(current, watched, nowMs)
+            }
+        }
+        if (updatedList.isEmpty()) return@withContext 0
         database.withTransaction {
-            watchRecordDao.deleteById(id)
-            syncTombstoneDao.upsert(
-                SyncTombstoneEntity(
-                    entityType = SyncTombstoneEntity.TYPE_WATCH,
-                    syncKey = id,
-                    deletedAt = nowMs,
-                ),
-            )
+            watchRecordDao.upsertAll(updatedList)
+            updatedList.forEach { item ->
+                syncTombstoneDao.delete(SyncTombstoneEntity.TYPE_WATCH, item.id)
+            }
         }
         webDavConfigRepository.markArchiveDirty()
         syncCoordinator.scheduleDebouncedSync(includeBackup = false)
+        updatedList.size
     }
 
-    suspend fun deleteReadingRecord(id: String) = withContext(Dispatchers.IO) {
+    suspend fun setReadingRecordStatus(id: String, finished: Boolean): Boolean =
+        setReadingRecordsStatus(listOf(id), finished) > 0
+
+    suspend fun setReadingRecordsStatus(ids: Collection<String>, finished: Boolean): Int = withContext(Dispatchers.IO) {
+        val uniqueIds = ids.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return@withContext 0
+        val nowMs = System.currentTimeMillis()
+        val updatedList = uniqueIds.mapNotNull { id ->
+            readingRecordDao.getById(id)?.let { current ->
+                ArchiveRules.applyManualReadingStatus(current, finished, nowMs)
+            }
+        }
+        if (updatedList.isEmpty()) return@withContext 0
+        database.withTransaction {
+            readingRecordDao.upsertAll(updatedList)
+            updatedList.forEach { item ->
+                syncTombstoneDao.delete(SyncTombstoneEntity.TYPE_READING, item.id)
+            }
+        }
+        webDavConfigRepository.markArchiveDirty()
+        syncCoordinator.scheduleDebouncedSync(includeBackup = false)
+        updatedList.size
+    }
+
+    suspend fun deleteWatchRecord(id: String) {
+        deleteWatchRecords(listOf(id))
+    }
+
+    suspend fun deleteWatchRecords(ids: Collection<String>): Int = withContext(Dispatchers.IO) {
+        val uniqueIds = ids.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return@withContext 0
         val nowMs = System.currentTimeMillis()
         database.withTransaction {
-            readingRecordDao.deleteById(id)
-            syncTombstoneDao.upsert(
-                SyncTombstoneEntity(
-                    entityType = SyncTombstoneEntity.TYPE_READING,
-                    syncKey = id,
-                    deletedAt = nowMs,
-                ),
+            uniqueIds.forEach { id -> watchRecordDao.deleteById(id) }
+            syncTombstoneDao.upsertAll(
+                uniqueIds.map { id ->
+                    SyncTombstoneEntity(
+                        entityType = SyncTombstoneEntity.TYPE_WATCH,
+                        syncKey = id,
+                        deletedAt = nowMs,
+                    )
+                },
             )
         }
         webDavConfigRepository.markArchiveDirty()
         syncCoordinator.scheduleDebouncedSync(includeBackup = false)
+        uniqueIds.size
+    }
+
+    suspend fun deleteReadingRecord(id: String) {
+        deleteReadingRecords(listOf(id))
+    }
+
+    suspend fun deleteReadingRecords(ids: Collection<String>): Int = withContext(Dispatchers.IO) {
+        val uniqueIds = ids.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return@withContext 0
+        val nowMs = System.currentTimeMillis()
+        database.withTransaction {
+            uniqueIds.forEach { id -> readingRecordDao.deleteById(id) }
+            syncTombstoneDao.upsertAll(
+                uniqueIds.map { id ->
+                    SyncTombstoneEntity(
+                        entityType = SyncTombstoneEntity.TYPE_READING,
+                        syncKey = id,
+                        deletedAt = nowMs,
+                    )
+                },
+            )
+        }
+        webDavConfigRepository.markArchiveDirty()
+        syncCoordinator.scheduleDebouncedSync(includeBackup = false)
+        uniqueIds.size
     }
 }

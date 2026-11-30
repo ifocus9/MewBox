@@ -53,7 +53,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +83,7 @@ import com.mewbox.tv.bean.SyncState
 import com.mewbox.tv.bean.SyncStatus
 import com.mewbox.tv.ui.components.LocalMewOverlayDismiss
 import com.mewbox.tv.ui.components.MewOverlayVariant
+import com.mewbox.tv.ui.components.MewSheetActionRow
 import com.mewbox.tv.ui.components.MewSheetShell
 import com.mewbox.tv.ui.components.OverlayTokens
 import com.mewbox.tv.ui.theme.MewBoxTheme
@@ -147,11 +147,10 @@ fun WebDavSettingsScreen(
 
             // 2. 服务配置卡
             Column(modifier = Modifier.fillMaxWidth()) {
-                SettingSectionLabel("服务配置（优先适配坚果云）")
+                SettingSectionLabel("服务配置")
                 SettingCard {
                     WebDavSwitchRow(
                         title = "启用 WebDAV 云同步",
-                        subtitle = "跨设备同步观影档案、阅读进度与播放历史",
                         checked = state.enabled,
                         onCheckedChange = viewModel::onEnabledChange,
                     )
@@ -190,7 +189,6 @@ fun WebDavSettingsScreen(
                         )
                         WebDavInputField(
                             label = "应用专用密码",
-                            optionalTag = "非登录密码",
                             value = state.password,
                             onValueChange = viewModel::onPasswordChange,
                             placeholder = "在坚果云安全选项中生成的应用密码",
@@ -231,14 +229,12 @@ fun WebDavSettingsScreen(
                 SettingCard {
                     WebDavSwitchRow(
                         title = "自动同步",
-                        subtitle = "退出播放/阅读、切前后台及网络恢复时自动同步",
                         checked = state.autoSync,
                         onCheckedChange = viewModel::onAutoSyncChange,
                     )
                     SettingDivider()
                     WebDavSwitchRow(
                         title = "同时同步播放历史",
-                        subtitle = "包含断点续播与音视频/字幕轨偏好（不含订阅源）",
                         checked = state.syncPlaybackHistory,
                         onCheckedChange = viewModel::onSyncPlaybackHistoryChange,
                     )
@@ -251,7 +247,6 @@ fun WebDavSettingsScreen(
                 SettingCard {
                     WebDavTestRow(
                         title = "测试连接",
-                        subtitle = "探测目录并校验实际读写权限",
                         status = state.testStatus,
                         onClick = viewModel::testConnection,
                     )
@@ -273,12 +268,6 @@ fun WebDavSettingsScreen(
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = TextPrimary,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "拉取云端增量合并并按需上传变更",
-                                fontSize = 12.5.sp,
-                                color = TextSecondary,
                             )
                         }
                         if (state.syncState.isSyncing) {
@@ -583,7 +572,7 @@ private fun WebDavTopBar(
 @Composable
 private fun WebDavSwitchRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -606,12 +595,14 @@ private fun WebDavSwitchRow(
                 fontWeight = FontWeight.Medium,
                 color = TextPrimary,
             )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = subtitle,
-                fontSize = 12.5.sp,
-                color = TextSecondary,
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 12.5.sp,
+                    color = TextSecondary,
+                )
+            }
         }
         Switch(
             checked = checked,
@@ -633,7 +624,6 @@ private fun WebDavInputField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    optionalTag: String? = null,
     isPassword: Boolean = false,
     passwordVisible: Boolean = true,
     onTogglePasswordVisible: (() -> Unit)? = null,
@@ -649,24 +639,12 @@ private fun WebDavInputField(
     )
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = label,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = TextPrimary,
-            )
-            if (!optionalTag.isNullOrEmpty()) {
-                Text(
-                    text = optionalTag,
-                    fontSize = 11.5.sp,
-                    color = TextSecondary,
-                )
-            }
-        }
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = TextPrimary,
+        )
         Spacer(Modifier.height(7.dp))
         Row(
             modifier = Modifier
@@ -745,7 +723,7 @@ private fun WebDavInputField(
 @Composable
 private fun WebDavTestRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     status: WebDavTestStatus,
     onClick: () -> Unit,
 ) {
@@ -773,12 +751,14 @@ private fun WebDavTestRow(
                     fontWeight = FontWeight.Medium,
                     color = TextPrimary,
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    fontSize = 12.5.sp,
-                    color = TextSecondary,
-                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        fontSize = 12.5.sp,
+                        color = TextSecondary,
+                    )
+                }
             }
             val bg = when (status) {
                 WebDavTestStatus.Idle, WebDavTestStatus.Testing -> MaterialTheme.colorScheme.primaryContainer
@@ -883,24 +863,11 @@ private fun ForceOverrideConfirmSheet(
                 lineHeight = 20.sp,
             )
             Spacer(Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                TextButton(onClick = dismiss, modifier = Modifier.weight(1f)) {
-                    Text("取消")
-                }
-                Button(
-                    onClick = onConfirm,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isRestore) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        contentColor = if (isRestore) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary,
-                    ),
-                ) {
-                    Text(if (isRestore) "确认覆盖本地" else "确认覆盖远端")
-                }
-            }
+            MewSheetActionRow(
+                confirmText = if (isRestore) "确认覆盖本地" else "确认覆盖远端",
+                onConfirm = onConfirm,
+                onCancel = dismiss,
+            )
         }
     }
 }

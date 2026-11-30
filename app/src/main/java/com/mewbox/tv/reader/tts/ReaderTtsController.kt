@@ -1,18 +1,7 @@
 package com.mewbox.tv.reader.tts
 
 import android.content.Context
-import android.media.AudioAttributes as AndroidAudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.os.Build
 import android.os.SystemClock
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import com.mewbox.tv.api.config.ReaderSettingsRepository
 import com.mewbox.tv.bean.BookEntity
 import com.mewbox.tv.bean.ReaderSettings
@@ -59,7 +48,6 @@ class ReaderTtsController @Inject constructor(
     private val systemTtsEngine: SystemTtsEngine,
 ) {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private val audioManager = context.getSystemService(AudioManager::class.java)
 
     private val _state = MutableStateFlow(TtsUiState())
     val state: StateFlow<TtsUiState> = _state.asStateFlow()
@@ -70,8 +58,6 @@ class ReaderTtsController @Inject constructor(
     private var totalChapters: Int = 0
     private var currentSettings: ReaderSettings = ReaderSettings()
 
-    /** 网络语音独立轻量 ExoPlayer（仅在需要时于主线程懒创建） */
-    private var audioPlayer: ExoPlayer? = null
     private var queuedUpToIndex: Int = -1
     private val queuedIndices = HashSet<Int>()
     private val prefetchSemaphore = Semaphore(2)
@@ -79,29 +65,39 @@ class ReaderTtsController @Inject constructor(
     private var watchdogJob: Job? = null
     private var sessionSerial: Long = 0L
 
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var pausedByFocusLoss = false
     private var accumulatedTtsMs: Long = 0L
     private var ttsPlayingSinceElapsedMs: Long? = null
 
-    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            -> {
-                if (_state.value.status == TtsPlaybackStatus.Playing) {
-                    pausedByFocusLoss = focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-                    pause()
-                }
+    private val audioFocusHelper = TtsAudioFocusHelper(
+        context = context,
+        isPlaying = { _state.value.status == TtsPlaybackStatus.Playing },
+        isPaused = { _state.value.status == TtsPlaybackStatus.Paused },
+        onPauseForFocusLoss = { pause() },
+        onResumeFromFocusGain = { resume() },
+    )
+
+    private val exoAudioPlayer = TtsExoAudioPlayer(
+        context = context,
+        onSentenceTransition = { idx ->
+            if (_state.value.isActive) {
+                onSentencePlaying(idx)
+                prefetchAround(idx)
             }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                if (pausedByFocusLoss && _state.value.status == TtsPlaybackStatus.Paused) {
-                    pausedByFocusLoss = false
-                    resume()
-                }
+        },
+        onPlaybackEnded = {
+            if (_state.value.isActive && _state.value.sentenceIndex >= sentences.lastIndex) {
+                scope.launch { advanceToNextChapter() }
             }
-        }
-    }
+        },
+        onPlayerError = { error ->
+            _state.update {
+                it.copy(
+                    status = TtsPlaybackStatus.Error,
+                    errorMessage = "语音播放出错：${error.message ?: "未知异常"}",
+                )
+            }
+        },
+    )
 
     init {
         scope.launch {
@@ -112,7 +108,7 @@ class ReaderTtsController @Inject constructor(
                 if (_state.value.isActive) {
                     _state.update { it.copy(rate = latest.ttsRate, engineType = latest.ttsEngine) }
                     if (rateChanged && latest.ttsEngine != TtsEngineType.System) {
-                        audioPlayer?.playbackParameters = PlaybackParameters(1.0f)
+                        exoAudioPlayer.resetPlaybackParameters()
                     }
                     if (engineChanged || rateChanged) {
                         val idx = _state.value.sentenceIndex.coerceAtLeast(0)
@@ -123,49 +119,6 @@ class ReaderTtsController @Inject constructor(
                 }
             }
         }
-    }
-
-    private fun ensureAudioPlayer(): ExoPlayer {
-        audioPlayer?.let { return it }
-        val attrs = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-            .build()
-        val player = ExoPlayer.Builder(context)
-            .setAudioAttributes(attrs, false)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-        player.addListener(
-            object : Player.Listener {
-                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    val idx = mediaItem?.mediaId?.toIntOrNull() ?: return
-                    if (!_state.value.isActive) return
-                    onSentencePlaying(idx)
-                    prefetchAround(idx)
-                }
-
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED && _state.value.isActive) {
-                        val lastIdx = _state.value.sentenceIndex
-                        if (lastIdx >= sentences.lastIndex) {
-                            scope.launch { advanceToNextChapter() }
-                        }
-                    }
-                }
-
-                override fun onPlayerError(error: PlaybackException) {
-                    Timber.w(error, "听书 ExoPlayer 播放出错")
-                    _state.update {
-                        it.copy(
-                            status = TtsPlaybackStatus.Error,
-                            errorMessage = "语音播放出错：${error.message ?: "未知异常"}",
-                        )
-                    }
-                }
-            },
-        )
-        audioPlayer = player
-        return player
     }
 
     fun startBook(
@@ -204,7 +157,7 @@ class ReaderTtsController @Inject constructor(
                 else -> 0
             }
 
-            requestFocus()
+            audioFocusHelper.request()
             ReaderTtsService.ensureStarted(context)
             restartFromSentence(resolvedIdx, chapterTitleOverride = chapterTitle)
         }
@@ -220,11 +173,11 @@ class ReaderTtsController @Inject constructor(
 
     fun pause() {
         pauseTtsTimer()
-        pausedByFocusLoss = false
+        audioFocusHelper.resetFocusLossFlag()
         sessionSerial++
         sessionJob?.cancel()
         watchdogJob?.cancel()
-        audioPlayer?.pause()
+        exoAudioPlayer.pause()
         systemTtsEngine.stop()
         if (_state.value.isActive) {
             _state.update { it.copy(status = TtsPlaybackStatus.Paused) }
@@ -234,18 +187,15 @@ class ReaderTtsController @Inject constructor(
     fun resume() {
         if (!_state.value.isActive) return
         val idx = _state.value.sentenceIndex.coerceAtLeast(0)
-        requestFocus()
+        audioFocusHelper.request()
         ReaderTtsService.ensureStarted(context)
-        if (currentSettings.ttsEngine != TtsEngineType.System) {
-            val player = audioPlayer
-            if (player != null && player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE &&
-                _state.value.status == TtsPlaybackStatus.Paused
-            ) {
-                player.play()
-                resumeTtsTimer()
-                _state.update { it.copy(status = TtsPlaybackStatus.Playing, errorMessage = null) }
-                return
-            }
+        if (currentSettings.ttsEngine != TtsEngineType.System &&
+            _state.value.status == TtsPlaybackStatus.Paused &&
+            exoAudioPlayer.resumeIfReady()
+        ) {
+            resumeTtsTimer()
+            _state.update { it.copy(status = TtsPlaybackStatus.Playing, errorMessage = null) }
+            return
         }
         restartFromSentence(idx)
     }
@@ -285,12 +235,11 @@ class ReaderTtsController @Inject constructor(
         sessionSerial++
         sessionJob?.cancel()
         watchdogJob?.cancel()
-        audioPlayer?.stop()
-        audioPlayer?.clearMediaItems()
+        exoAudioPlayer.stopAndClear()
         systemTtsEngine.stop()
         queuedIndices.clear()
         queuedUpToIndex = -1
-        abandonFocus()
+        audioFocusHelper.abandon()
         currentBook = null
         sentences = emptyList()
         _state.value = TtsUiState()
@@ -320,7 +269,7 @@ class ReaderTtsController @Inject constructor(
             currentBook = null
             _state.value = TtsUiState(
                 status = TtsPlaybackStatus.Loading,
-                bookId = "__preview__",
+                bookId = TtsUiState.PREVIEW_BOOK_ID,
                 bookTitle = "音色试听",
                 chapterTitle = settings.ttsEngine.label,
                 sentenceIndex = 0,
@@ -329,7 +278,7 @@ class ReaderTtsController @Inject constructor(
                 rate = settings.ttsRate,
                 engineType = settings.ttsEngine,
             )
-            requestFocus()
+            audioFocusHelper.request()
             if (settings.ttsEngine == TtsEngineType.System) {
                 val res = systemTtsEngine.speak(
                     text = sampleText,
@@ -352,14 +301,7 @@ class ReaderTtsController @Inject constructor(
             } else {
                 val synthResult = synthesizeWithNetworkEngine(previewSentence, settings)
                 synthResult.onSuccess { file ->
-                    val player = ensureAudioPlayer()
-                    player.stop()
-                    player.clearMediaItems()
-                    player.setMediaItem(
-                        MediaItem.Builder().setUri(file.toURI().toString()).setMediaId("0").build(),
-                    )
-                    player.prepare()
-                    player.play()
+                    exoAudioPlayer.playSingle(0, file)
                     _state.update { it.copy(status = TtsPlaybackStatus.Playing) }
                 }.onFailure { err ->
                     _state.update {
@@ -385,7 +327,7 @@ class ReaderTtsController @Inject constructor(
         _state.update {
             TtsUiState(
                 status = TtsPlaybackStatus.Loading,
-                bookId = book?.id ?: "__preview__",
+                bookId = book?.id ?: TtsUiState.PREVIEW_BOOK_ID,
                 bookTitle = book?.title ?: "音色试听",
                 chapterIndex = currentChapterIndex,
                 chapterTitle = chapterTitleOverride ?: it.chapterTitle,
@@ -398,8 +340,7 @@ class ReaderTtsController @Inject constructor(
         }
 
         if (currentSettings.ttsEngine == TtsEngineType.System) {
-            audioPlayer?.stop()
-            audioPlayer?.clearMediaItems()
+            exoAudioPlayer.stopAndClear()
             speakWithSystemEngine(safeIdx, serial)
         } else {
             systemTtsEngine.stop()
@@ -407,19 +348,9 @@ class ReaderTtsController @Inject constructor(
                 val synth = synthesizeWithNetworkEngine(sentence, currentSettings)
                 if (serial != sessionSerial) return@launch
                 synth.onSuccess { file ->
-                    val player = ensureAudioPlayer()
-                    player.stop()
-                    player.clearMediaItems()
                     queuedIndices.add(safeIdx)
                     queuedUpToIndex = safeIdx
-                    player.setMediaItem(
-                        MediaItem.Builder()
-                            .setUri(file.toURI().toString())
-                            .setMediaId(safeIdx.toString())
-                            .build(),
-                    )
-                    player.prepare()
-                    player.play()
+                    exoAudioPlayer.playSingle(safeIdx, file)
                     onSentencePlaying(safeIdx)
                     prefetchAround(safeIdx)
                 }.onFailure { err ->
@@ -518,12 +449,7 @@ class ReaderTtsController @Inject constructor(
                 } ?: continue
                 if (serial != sessionSerial || idx in queuedIndices) continue
                 queuedIndices.add(idx)
-                audioPlayer?.addMediaItem(
-                    MediaItem.Builder()
-                        .setUri(file.toURI().toString())
-                        .setMediaId(idx.toString())
-                        .build(),
-                )
+                exoAudioPlayer.enqueue(idx, file)
             }
         }
     }
@@ -612,41 +538,6 @@ class ReaderTtsController @Inject constructor(
             acc = nextAcc
         }
         return split.indexOfFirst { it.paragraphIndex >= targetParagraph }.takeIf { it >= 0 } ?: 0
-    }
-
-    private fun requestFocus() {
-        val am = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AndroidAudioAttributes.Builder()
-                        .setUsage(AndroidAudioAttributes.USAGE_MEDIA)
-                        .setContentType(AndroidAudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build(),
-                )
-                .setOnAudioFocusChangeListener(focusChangeListener)
-                .build()
-            audioFocusRequest = req
-            am.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            am.requestAudioFocus(
-                focusChangeListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
-        }
-    }
-
-    private fun abandonFocus() {
-        val am = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            am.abandonAudioFocus(focusChangeListener)
-        }
     }
 
     private fun resumeTtsTimer() {

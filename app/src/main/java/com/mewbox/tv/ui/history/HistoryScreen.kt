@@ -39,13 +39,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -81,10 +78,12 @@ import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import com.mewbox.tv.api.douban.WishStatus
 import com.mewbox.tv.bean.History
+import com.mewbox.tv.ui.components.MewProgressBar
 import com.mewbox.tv.ui.components.EmptyState
 import com.mewbox.tv.ui.components.LoadingState
 import com.mewbox.tv.ui.components.LocalMewOverlayDismiss
 import com.mewbox.tv.ui.components.MewOverlayVariant
+import com.mewbox.tv.ui.components.MewSheetActionRow
 import com.mewbox.tv.ui.components.MewSheetShell
 import com.mewbox.tv.ui.components.OverlayTokens
 import com.mewbox.tv.ui.components.PosterPlaceholder
@@ -351,41 +350,11 @@ private fun ClearHistorySheet(
 
             Spacer(Modifier.height(20.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = dismiss,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = OverlayTokens.SheetItemBg,
-                        contentColor = OverlayTokens.OutlinedText,
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                ) {
-                    Text("取消", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                }
-
-                Button(
-                    onClick = onConfirm,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                ) {
-                    Text("清空", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
+            MewSheetActionRow(
+                confirmText = "清空",
+                onConfirm = onConfirm,
+                onCancel = dismiss,
+            )
         }
     }
 }
@@ -610,14 +579,9 @@ private fun HistoryItemCard(
                     (history.position.toFloat() / history.duration).coerceIn(0f, 1f)
                 } else 0f
 
-                LinearProgressIndicator(
-                    progress = { progressProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                MewProgressBar(
+                    progress = progressProgress,
+                    modifier = Modifier.fillMaxWidth(),
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))

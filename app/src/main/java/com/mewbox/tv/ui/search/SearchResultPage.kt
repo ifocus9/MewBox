@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.kyant.capsule.ContinuousCapsule
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.ui.components.EmptyState
+import com.mewbox.tv.ui.components.MewIndeterminateProgressBar
 import com.mewbox.tv.ui.components.VodCard
 import com.mewbox.tv.ui.components.VodGridSkeletonGroup
 import com.mewbox.tv.ui.components.VodListSkeletonGroup
@@ -223,11 +223,8 @@ fun SearchResultPage(
                 ) {
                 // 搜索进度指示器
                 if (state.isSearching) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.5.dp),
-                        color = MaterialTheme.colorScheme.primary,
+                    MewIndeterminateProgressBar(
+                        modifier = Modifier.fillMaxWidth(),
                         trackColor = MaterialTheme.colorScheme.primaryContainer,
                     )
                 }

@@ -203,6 +203,17 @@ enum class BookshelfLayoutMode(
     }
 }
 
+/** 书架阅读状态筛选 */
+enum class BookshelfFilter(
+    val label: String,
+    val emptyHint: String,
+) {
+    All("全部", "暂无书籍"),
+    Reading("在读", "暂无在读书籍"),
+    Unread("未读", "暂无未读书籍"),
+    Finished("已读", "暂无已读书籍"),
+}
+
 /** 阅读器与听书全局偏好设置 */
 data class ReaderSettings(
     val fontSizeSp: Float = 19f,
@@ -254,4 +265,14 @@ data class TtsUiState(
 ) {
     val isActive: Boolean
         get() = status != TtsPlaybackStatus.Idle && bookId.isNotBlank()
+
+    val isPreview: Boolean
+        get() = bookId == PREVIEW_BOOK_ID
+
+    val isPlayingOrLoading: Boolean
+        get() = status == TtsPlaybackStatus.Playing || status == TtsPlaybackStatus.Loading
+
+    companion object {
+        const val PREVIEW_BOOK_ID = "__preview__"
+    }
 }

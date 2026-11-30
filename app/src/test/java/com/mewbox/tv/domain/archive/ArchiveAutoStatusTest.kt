@@ -10,12 +10,16 @@ import com.mewbox.tv.db.BookDao
 import com.mewbox.tv.domain.book.BookRepository
 import com.mewbox.tv.player.PlaybackState
 import com.mewbox.tv.reader.parser.TxtBookParser
+import com.mewbox.tv.ui.archive.ArchiveSortMode
+import com.mewbox.tv.ui.archive.buildWatchSubtitle
+import com.mewbox.tv.ui.archive.groupArchiveItems
 import com.mewbox.tv.ui.detail.DetailPlaybackTracker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -209,6 +213,169 @@ class ArchiveAutoStatusTest {
         // 删除本地书籍不删除云端档案（由 BookDao 独立删除验证）
         repo.deleteBook(res.book.id)
         assertEquals(null, fakeBookDao.getById(res.book.id))
+    }
+
+    @Test
+    fun applyManualWatchStatus_togglesStatusAndPreservesProgress() {
+        val lastWatchTs = 5_000_000L
+        val watching = WatchRecordEntity(
+            id = "tmdb:movie:100",
+            title = "测试电影",
+            mediaType = WatchRecordEntity.MEDIA_TYPE_MOVIE,
+            status = WatchRecordEntity.STATUS_WATCHING,
+            progress = 0.62f,
+            watchCount = 1,
+            totalWatchedSeconds = 3_600L,
+            firstWatchedAt = 4_000_000L,
+            lastWatchedAt = lastWatchTs,
+            finishedAt = 0L,
+            updatedAt = lastWatchTs,
+        )
+
+        // 目标状态与当前一致时返回 null，避免无意义写入
+        assertNull(ArchiveRules.applyManualWatchStatus(watching, watched = false, nowMs = 6_000_000L))
+
+        // 在看 -> 已看：优先沿用 lastWatchedAt 作为 finishedAt，并保留原进度
+        val markedWatched = requireNotNull(
+            ArchiveRules.applyManualWatchStatus(watching, watched = true, nowMs = 6_000_000L),
+        )
+        assertEquals(WatchRecordEntity.STATUS_WATCHED, markedWatched.status)
+        assertEquals(lastWatchTs, markedWatched.finishedAt)
+        assertEquals(0.62f, markedWatched.progress, 0.0001f)
+        assertEquals(lastWatchTs, markedWatched.lastWatchedAt)
+        assertEquals(6_000_000L, markedWatched.updatedAt)
+
+        // 无 lastWatchedAt 时回退使用 nowMs
+        val noWatchTime = watching.copy(lastWatchedAt = 0L)
+        val markedFallback = requireNotNull(
+            ArchiveRules.applyManualWatchStatus(noWatchTime, watched = true, nowMs = 6_500_000L),
+        )
+        assertEquals(6_500_000L, markedFallback.finishedAt)
+
+        // 已看 -> 在看：清空 finishedAt 并保留原进度
+        assertNull(ArchiveRules.applyManualWatchStatus(markedWatched, watched = true, nowMs = 7_000_000L))
+        val reverted = requireNotNull(
+            ArchiveRules.applyManualWatchStatus(markedWatched, watched = false, nowMs = 7_000_000L),
+        )
+        assertEquals(WatchRecordEntity.STATUS_WATCHING, reverted.status)
+        assertEquals(0L, reverted.finishedAt)
+        assertEquals(0.62f, reverted.progress, 0.0001f)
+        assertEquals(7_000_000L, reverted.updatedAt)
+    }
+
+    @Test
+    fun applyManualReadingStatus_togglesStatusAndPreservesProgress() {
+        val lastReadTs = 8_000_000L
+        val reading = ReadingRecordEntity(
+            id = "hash_abc",
+            title = "测试小说",
+            format = "epub",
+            status = ReadingRecordEntity.STATUS_READING,
+            progress = 0.91f,
+            totalReadSeconds = 7_200L,
+            firstReadAt = 7_000_000L,
+            lastReadAt = lastReadTs,
+            finishedAt = 0L,
+            updatedAt = lastReadTs,
+        )
+
+        // 目标状态与当前一致时返回 null
+        assertNull(ArchiveRules.applyManualReadingStatus(reading, finished = false, nowMs = 9_000_000L))
+
+        // 在读 -> 已读：沿用 lastReadAt 并保留进度
+        val markedFinished = requireNotNull(
+            ArchiveRules.applyManualReadingStatus(reading, finished = true, nowMs = 9_000_000L),
+        )
+        assertEquals(ReadingRecordEntity.STATUS_FINISHED, markedFinished.status)
+        assertEquals(lastReadTs, markedFinished.finishedAt)
+        assertEquals(0.91f, markedFinished.progress, 0.0001f)
+        assertEquals(lastReadTs, markedFinished.lastReadAt)
+        assertEquals(9_000_000L, markedFinished.updatedAt)
+
+        // 无 lastReadAt 时回退使用 nowMs
+        val noReadTime = reading.copy(lastReadAt = 0L)
+        val markedFallback = requireNotNull(
+            ArchiveRules.applyManualReadingStatus(noReadTime, finished = true, nowMs = 9_500_000L),
+        )
+        assertEquals(9_500_000L, markedFallback.finishedAt)
+
+        // 已读 -> 在读：清空 finishedAt 并保留进度
+        assertNull(ArchiveRules.applyManualReadingStatus(markedFinished, finished = true, nowMs = 10_000_000L))
+        val reverted = requireNotNull(
+            ArchiveRules.applyManualReadingStatus(markedFinished, finished = false, nowMs = 10_000_000L),
+        )
+        assertEquals(ReadingRecordEntity.STATUS_READING, reverted.status)
+        assertEquals(0L, reverted.finishedAt)
+        assertEquals(0.91f, reverted.progress, 0.0001f)
+        assertEquals(10_000_000L, reverted.updatedAt)
+    }
+
+    @Test
+    fun groupArchiveItems_groupsByWeekDateAndProgressMode() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        // 2026-11-30 为周一
+        val nowMs = java.time.ZonedDateTime.of(2026, 11, 30, 17, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val thisWeekTs = java.time.ZonedDateTime.of(2026, 11, 30, 10, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val nov25Ts = java.time.ZonedDateTime.of(2026, 11, 25, 20, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val lastYearTs = java.time.ZonedDateTime.of(2025, 12, 31, 18, 0, 0, 0, zone).toInstant().toEpochMilli()
+
+        val items = listOf(
+            "a" to thisWeekTs,
+            "b" to nov25Ts,
+            "c" to nov25Ts - 60_000L,
+            "d" to lastYearTs,
+            "e" to 0L,
+        )
+
+        val timeGroups = groupArchiveItems(
+            items = items,
+            sortMode = ArchiveSortMode.Time,
+            timestampOf = { it.second },
+            nowEpochMs = nowMs,
+            zoneId = zone,
+        )
+        assertEquals(listOf("本周", "11月25日", "2025年12月31日", "更早"), timeGroups.map { it.label })
+        assertEquals(listOf("b", "c"), timeGroups[1].items.map { it.first })
+
+        val progressGroups = groupArchiveItems(
+            items = items,
+            sortMode = ArchiveSortMode.Progress,
+            timestampOf = { it.second },
+            nowEpochMs = nowMs,
+            zoneId = zone,
+        )
+        assertEquals(1, progressGroups.size)
+        assertEquals("按进度从高到低", progressGroups[0].label)
+        assertEquals(5, progressGroups[0].items.size)
+    }
+
+    @Test
+    fun buildWatchSubtitle_omitsDuplicateTitleAndFormatsStatus() {
+        val movieDuplicate = WatchRecordEntity(
+            id = "tmdb:movie:1",
+            title = "野兽赛跑",
+            mediaType = WatchRecordEntity.MEDIA_TYPE_MOVIE,
+            status = WatchRecordEntity.STATUS_WATCHING,
+            lastEpisodeName = "野兽赛跑",
+            totalWatchedSeconds = 120L,
+        )
+        assertEquals("电影 · 累计 2 分钟", buildWatchSubtitle(movieDuplicate))
+
+        val tvWatching = WatchRecordEntity(
+            id = "tmdb:tv:2",
+            title = "霓裳尽欢",
+            mediaType = WatchRecordEntity.MEDIA_TYPE_TV,
+            status = WatchRecordEntity.STATUS_WATCHING,
+            lastEpisodeName = "第02集",
+            totalWatchedSeconds = 360L,
+        )
+        assertEquals("第02集 · 累计 6 分钟", buildWatchSubtitle(tvWatching))
+
+        val tvWatched = tvWatching.copy(
+            status = WatchRecordEntity.STATUS_WATCHED,
+            lastEpisodeName = "第01集",
+        )
+        assertEquals("第01集 · 已看完", buildWatchSubtitle(tvWatched))
     }
 
     private class InMemoryBookDao : BookDao {

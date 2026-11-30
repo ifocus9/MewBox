@@ -1,22 +1,18 @@
 package com.mewbox.tv.ui.reader
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import com.mewbox.tv.bean.ReaderPageMode
 import com.mewbox.tv.bean.ReaderPaperTheme
 import com.mewbox.tv.bean.ReaderSettings
+import com.mewbox.tv.ui.components.OverlayTokens
 import com.mewbox.tv.ui.theme.ReaderColors
 import com.mewbox.tv.ui.theme.rememberReaderColors
 import java.util.Locale
@@ -47,7 +44,7 @@ fun ReaderStyleSheet(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+        shape = RoundedCornerShape(topStart = OverlayTokens.SheetCorner, topEnd = OverlayTokens.SheetCorner),
         color = readerColors.chromeBg,
         tonalElevation = 6.dp,
         shadowElevation = 10.dp,
@@ -67,10 +64,13 @@ fun ReaderStyleSheet(
                     color = readerColors.secondaryText,
                     modifier = Modifier.width(48.dp),
                 )
-                OutlinedButton(
+                StyleStepButton(
+                    label = "A-",
+                    enabled = settings.fontSizeSp > 14f,
+                    readerColors = readerColors,
                     onClick = { onFontSizeChange((settings.fontSizeSp - 1f).coerceAtLeast(14f)) },
                     modifier = Modifier.weight(1f),
-                ) { Text("A-", color = readerColors.onBackground) }
+                )
                 Text(
                     text = "${settings.fontSizeSp.toInt()}",
                     fontSize = 15.sp,
@@ -78,10 +78,13 @@ fun ReaderStyleSheet(
                     color = readerColors.onBackground,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
-                OutlinedButton(
+                StyleStepButton(
+                    label = "A+",
+                    enabled = settings.fontSizeSp < 32f,
+                    readerColors = readerColors,
                     onClick = { onFontSizeChange((settings.fontSizeSp + 1f).coerceAtMost(32f)) },
                     modifier = Modifier.weight(1f),
-                ) { Text("A+", color = readerColors.onBackground) }
+                )
             }
 
             // 行距调节
@@ -92,13 +95,16 @@ fun ReaderStyleSheet(
                     color = readerColors.secondaryText,
                     modifier = Modifier.width(48.dp),
                 )
-                OutlinedButton(
+                StyleStepButton(
+                    label = "-",
+                    enabled = settings.lineHeightMultiplier > 1.201f,
+                    readerColors = readerColors,
                     onClick = {
                         val next = ((settings.lineHeightMultiplier - 0.05f) * 20f).roundToInt() / 20f
                         onLineHeightChange(next.coerceAtLeast(1.2f))
                     },
                     modifier = Modifier.weight(1f),
-                ) { Text("-", fontSize = 16.sp, color = readerColors.onBackground) }
+                )
                 Text(
                     text = String.format(Locale.US, "%.2f", settings.lineHeightMultiplier),
                     fontSize = 15.sp,
@@ -106,13 +112,16 @@ fun ReaderStyleSheet(
                     color = readerColors.onBackground,
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
-                OutlinedButton(
+                StyleStepButton(
+                    label = "+",
+                    enabled = settings.lineHeightMultiplier < 2.299f,
+                    readerColors = readerColors,
                     onClick = {
                         val next = ((settings.lineHeightMultiplier + 0.05f) * 20f).roundToInt() / 20f
                         onLineHeightChange(next.coerceAtMost(2.3f))
                     },
                     modifier = Modifier.weight(1f),
-                ) { Text("+", fontSize = 16.sp, color = readerColors.onBackground) }
+                )
             }
 
             // 翻页模式
@@ -185,6 +194,39 @@ fun ReaderStyleSheet(
 }
 
 @Composable
+private fun StyleStepButton(
+    label: String,
+    enabled: Boolean,
+    readerColors: ReaderColors,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        modifier = modifier
+            .height(38.dp)
+            .clip(shape)
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = shape,
+        color = readerColors.onBackground.copy(alpha = if (readerColors.isDark) 0.08f else 0.06f),
+        border = BorderStroke(0.75.dp, readerColors.divider),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) {
+                    readerColors.onBackground
+                } else {
+                    readerColors.secondaryText.copy(alpha = 0.45f)
+                },
+            )
+        }
+    }
+}
+
+@Composable
 private fun OptionChip(
     label: String,
     selected: Boolean,
@@ -192,12 +234,13 @@ private fun OptionChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val shape = RoundedCornerShape(10.dp)
     Surface(
         modifier = modifier
             .height(34.dp)
-            .clip(CircleShape)
+            .clip(shape)
             .clickable(onClick = onClick),
-        shape = CircleShape,
+        shape = shape,
         color = if (selected) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
         } else {

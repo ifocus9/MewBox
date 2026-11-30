@@ -4,9 +4,6 @@ import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import coil3.SingletonImageLoader
-import coil3.request.ImageRequest
-import coil3.request.SuccessResult
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.tmdb.TmdbClient
 import com.mewbox.tv.api.tmdb.bean.TmdbMedia
@@ -14,7 +11,6 @@ import com.mewbox.tv.bean.Episode
 import com.mewbox.tv.bean.Flag
 import com.mewbox.tv.bean.History
 import com.mewbox.tv.bean.PlayUrl
-import com.mewbox.tv.bean.Result
 import com.mewbox.tv.bean.Site
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.domain.SiteRepository
@@ -23,14 +19,9 @@ import com.mewbox.tv.player.PlaybackState
 import com.mewbox.tv.player.PlayerTrack
 import com.mewbox.tv.player.Players
 import com.mewbox.tv.util.AppToast
-import com.mewbox.tv.util.TmdbEpisodeMatcher
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,207 +66,31 @@ class DetailViewModel @Inject constructor(
     )
     val uiState: StateFlow<DetailUiState> = _uiState.asStateFlow()
 
-    private data class InFlightResolve(
-        val siteKey: String,
-        val flag: String,
-        val episodeUrl: String,
-        val deferred: Deferred<Result>,
-    )
-
     private var detailJob: Job? = null
     private var playJob: Job? = null
-    private var prefetchJob: Job? = null
-    private var inFlightResolve: InFlightResolve? = null
-    private var tmdbJob: Job? = null
-    private var tmdbSeasonJob: Job? = null
-    private var tmdbSeasonDetailId: Int? = null
-    private var inFlightSeasons: Set<Int> = emptySet()
-    private var tmdbRunningName: String? = null
-    private var posterProbeJob: Job? = null
-    private var originalVodPic: String = ""
-    private var originalPosterLoadFailed: Boolean = false
-    private var hasAppliedTmdbPosterFallback: Boolean = false
-    private var lastHeaders: Map<String, String> = emptyMap()
-    private var lastFormat: String = ""
 
-    private fun cancelPrefetch() {
-        prefetchJob?.cancel()
-        prefetchJob = null
-        inFlightResolve?.deferred?.cancel()
-        inFlightResolve = null
-    }
+    private val posterFallbackHelper = DetailPosterFallbackHelper(
+        scope = viewModelScope,
+        appContext = appContext,
+        uiState = _uiState,
+        getFallbackSiteKey = { currentSiteKey },
+        playbackTracker = playbackTracker,
+    )
 
-    private fun getOrStartResolve(
-        site: Site,
-        flag: Flag,
-        episode: Episode,
-        forceRefresh: Boolean = false,
-    ): InFlightResolve {
-        val existing = inFlightResolve?.takeIf {
-            !forceRefresh &&
-                it.siteKey == site.key &&
-                it.flag == flag.flag &&
-                it.episodeUrl == episode.url &&
-                !it.deferred.isCancelled
-        }
-        if (existing != null) {
-            Timber.i("复用进行中的预解析请求: site=${site.name}, flag=${flag.flag}, ep=${episode.name}")
-            return existing
-        }
-        inFlightResolve?.deferred?.cancel()
-        Timber.i("发起直链解析请求: site=${site.name}, flag=${flag.flag}, ep=${episode.name}, forceRefresh=$forceRefresh")
-        val deferred = viewModelScope.async {
-            repository.resolvePlay(site, flag.flag, episode.url)
-        }
-        return InFlightResolve(
-            siteKey = site.key,
-            flag = flag.flag,
-            episodeUrl = episode.url,
-            deferred = deferred,
-        ).also {
-            inFlightResolve = it
-        }
-    }
+    private val playUrlPrefetcher = DetailPlayUrlPrefetcher(
+        scope = viewModelScope,
+        repository = repository,
+        uiState = _uiState,
+    )
 
-    private fun startTmdbLoad(name: String) {
-        val cleaned = TmdbClient.cleanTitle(name)
-        Timber.d("startTmdbLoad: name=$name, cleaned=$cleaned")
-        if (cleaned.isBlank()) return
-        // 同一片名已在跑时不要重复取消重启，否则每次重起都会把 searchMulti 的超时预算清零
-        if (tmdbJob?.isActive == true && tmdbRunningName.equals(cleaned, ignoreCase = true)) {
-            Timber.d("startTmdbLoad: 同名任务仍在运行，跳过重复启动: $cleaned")
-            return
-        }
-        tmdbJob?.cancel()
-        tmdbSeasonJob?.cancel()
-        tmdbSeasonDetailId = null
-        inFlightSeasons = emptySet()
-        tmdbRunningName = cleaned
-        _uiState.update { it.copy(tmdbEpisodesBySeason = emptyMap()) }
-        tmdbJob = tmdbCoordinator.loadTmdbInfo(
-            scope = viewModelScope,
-            vodName = name,
-            onQuick = { poster, backdrop ->
-                _uiState.update { it.copy(quickPoster = poster, quickBackdrop = backdrop) }
-                applyTmdbPosterFallbackIfNeeded()
-            },
-            onLoaded = { detail, imageBase ->
-                _uiState.update {
-                    it.copy(
-                        tmdbDetail = detail,
-                        tmdbImageBase = imageBase,
-                        quickPoster = TmdbClient.imageUrl(imageBase, detail.posterPath, "w780").ifEmpty { null },
-                        quickBackdrop = TmdbClient.imageUrl(imageBase, detail.backdropPath, "w1280").ifEmpty { null },
-                    )
-                }
-                applyTmdbPosterFallbackIfNeeded()
-                refreshTmdbSeasonEpisodesIfNeeded()
-                playbackTracker.updateTmdbInfo(detail, imageBase)
-                val vodName = _uiState.value.vod?.vodName.orEmpty()
-                if (vodName.isNotBlank()) {
-                    viewModelScope.launch {
-                        archiveRepository.upgradeTitleToTmdbIfExists(vodName, detail, imageBase)
-                    }
-                }
-            },
-        )
-    }
-
-    private fun onVodPosterReady(vodPic: String) {
-        if (vodPic == originalVodPic && (posterProbeJob?.isActive == true || originalPosterLoadFailed || hasAppliedTmdbPosterFallback)) {
-            return
-        }
-        originalVodPic = vodPic
-        originalPosterLoadFailed = false
-        hasAppliedTmdbPosterFallback = false
-        posterProbeJob?.cancel()
-        if (vodPic.isBlank()) {
-            applyTmdbPosterFallbackIfNeeded()
-        } else {
-            probeOriginalPoster(vodPic)
-        }
-    }
-
-    private fun probeOriginalPoster(url: String) {
-        posterProbeJob?.cancel()
-        if (url.isBlank()) return
-        posterProbeJob = viewModelScope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                val loader = SingletonImageLoader.get(appContext)
-                val request = ImageRequest.Builder(appContext)
-                    .data(url)
-                    .build()
-                loader.execute(request)
-            }.getOrNull()
-            if (result !is SuccessResult) {
-                Timber.w("原始影片海报加载失败，准备使用 TMDB 海报补充: $url")
-                onOriginalPosterLoadFailed(url)
-            }
-        }
-    }
-
-    private fun onOriginalPosterLoadFailed(failedUrl: String) {
-        if (failedUrl.isBlank() || failedUrl != originalVodPic) return
-        if (originalPosterLoadFailed) return
-        originalPosterLoadFailed = true
-        applyTmdbPosterFallbackIfNeeded()
-    }
-
-    private fun applyTmdbPosterFallbackIfNeeded() {
-        val state = _uiState.value
-        val vod = state.vod ?: return
-        val needsFallback = originalVodPic.isBlank() || originalPosterLoadFailed || hasAppliedTmdbPosterFallback
-        if (!needsFallback) return
-
-        val fallbackPoster = pickTmdbPosterFallback(state) ?: return
-        if (vod.vodPic == fallbackPoster) return
-
-        hasAppliedTmdbPosterFallback = true
-        _uiState.update { current ->
-            val currentVod = current.vod
-            if (currentVod != null && currentVod.vodId == vod.vodId) {
-                current.copy(vod = currentVod.copy(vodPic = fallbackPoster))
-            } else {
-                current
-            }
-        }
-        val siteKey = state.currentSite?.key?.takeIf { it.isNotBlank() } ?: currentSiteKey
-        if (siteKey.isNotBlank() && vod.vodId.isNotBlank()) {
-            playbackTracker.updateVodPic(siteKey, vod.vodId, fallbackPoster)
-        }
-        Timber.i("已从 TMDB 补充影片海报地址: ${vod.vodName} -> $fallbackPoster")
-    }
-
-    private fun pickTmdbPosterFallback(state: DetailUiState): String? {
-        val detail = state.tmdbDetail
-        val base = state.tmdbImageBase.trimEnd('/').ifEmpty { "https://image.tmdb.org/t/p" }
-        if (detail != null) {
-            val primaryPoster = TmdbClient.imageUrl(base, detail.posterPath, "w780")
-            if (primaryPoster.isNotEmpty()) return primaryPoster
-
-            val imagePoster = detail.images?.posters.orEmpty()
-                .filter { !it.filePath.isNullOrBlank() }
-                .sortedByDescending { it.voteAverage }
-                .firstOrNull()
-                ?.filePath
-                ?.let { TmdbClient.imageUrl(base, it, "w780") }
-            if (!imagePoster.isNullOrEmpty()) return imagePoster
-        }
-        state.quickPoster?.takeIf { it.isNotBlank() }?.let { return it }
-        if (detail != null) {
-            val primaryBackdrop = TmdbClient.imageUrl(base, detail.backdropPath, "w1280")
-            if (primaryBackdrop.isNotEmpty()) return primaryBackdrop
-
-            val imageBackdrop = detail.images?.backdrops.orEmpty()
-                .filter { !it.filePath.isNullOrBlank() }
-                .sortedByDescending { it.voteAverage }
-                .firstOrNull()
-                ?.filePath
-                ?.let { TmdbClient.imageUrl(base, it, "w1280") }
-            if (!imageBackdrop.isNullOrEmpty()) return imageBackdrop
-        }
-        return state.quickBackdrop?.takeIf { it.isNotBlank() }
-    }
+    private val tmdbBridge = DetailTmdbBridge(
+        scope = viewModelScope,
+        tmdbCoordinator = tmdbCoordinator,
+        archiveRepository = archiveRepository,
+        playbackTracker = playbackTracker,
+        uiState = _uiState,
+        onPosterUpdated = { posterFallbackHelper.applyTmdbPosterFallbackIfNeeded() },
+    )
 
     init {
         observePlayerState()
@@ -299,7 +114,7 @@ class DetailViewModel @Inject constructor(
                 if (changed) {
                     _uiState.update { it.copy(isTmdbEpisodeCardEnabled = enabled) }
                     if (enabled) {
-                        refreshTmdbSeasonEpisodesIfNeeded()
+                        tmdbBridge.refreshTmdbSeasonEpisodesIfNeeded()
                     }
                 }
             }
@@ -317,71 +132,8 @@ class DetailViewModel @Inject constructor(
         _uiState.update { it.copy(isTmdbEpisodeCardEnabled = next) }
         viewModelScope.launch { settingsRepository.setTmdbEpisodeCards(next) }
         if (next) {
-            refreshTmdbSeasonEpisodesIfNeeded()
+            tmdbBridge.refreshTmdbSeasonEpisodesIfNeeded()
         }
-    }
-
-    private fun refreshTmdbSeasonEpisodesIfNeeded() {
-        val state = _uiState.value
-        if (!state.isTmdbEpisodeCardEnabled) return
-        val detail = state.tmdbDetail ?: return
-        if (detail.mediaType != "tv" || detail.id <= 0) return
-        val flag = state.selectedFlag ?: return
-        if (flag.episodes.isEmpty()) return
-
-        if (tmdbSeasonDetailId != detail.id) {
-            tmdbSeasonJob?.cancel()
-            inFlightSeasons = emptySet()
-            tmdbSeasonDetailId = detail.id
-            _uiState.update { it.copy(tmdbEpisodesBySeason = emptyMap()) }
-        }
-
-        val vodName = state.vod?.vodName.orEmpty()
-        val requiredSeasons = TmdbEpisodeMatcher.resolveRequiredSeasons(
-            tmdbDetail = detail,
-            vodName = vodName,
-            flagName = flag.flag,
-            episodes = flag.episodes,
-        )
-        val loadedSeasons = _uiState.value.tmdbEpisodesBySeason.keys
-        val missingSeasons = requiredSeasons.filter { it !in loadedSeasons }
-        if (missingSeasons.isEmpty()) return
-
-        // 若所需季已在拉取中，直接复用进行中请求，避免切线路/配置变更时重复取消重启
-        if (tmdbSeasonJob?.isActive == true && missingSeasons.all { it in inFlightSeasons }) {
-            return
-        }
-
-        val targetSeasons = (inFlightSeasons + missingSeasons)
-            .filter { it !in loadedSeasons }
-            .distinct()
-            .sorted()
-        if (targetSeasons.isEmpty()) return
-
-        tmdbSeasonJob?.cancel()
-        inFlightSeasons = targetSeasons.toSet()
-        val targetDetailId = detail.id
-        var launchedJob: Job? = null
-        launchedJob = tmdbCoordinator.loadSeasonEpisodes(
-            scope = viewModelScope,
-            tmdbDetail = detail,
-            seasonNumbers = targetSeasons,
-            onLoaded = { newlyLoaded ->
-                _uiState.update { current ->
-                    if (current.tmdbDetail?.id != targetDetailId) {
-                        current
-                    } else {
-                        current.copy(tmdbEpisodesBySeason = current.tmdbEpisodesBySeason + newlyLoaded)
-                    }
-                }
-            },
-        )
-        launchedJob.invokeOnCompletion {
-            if (tmdbSeasonJob === launchedJob) {
-                inFlightSeasons = emptySet()
-            }
-        }
-        tmdbSeasonJob = launchedJob
     }
 
     private fun observePlayerState() {
@@ -418,17 +170,11 @@ class DetailViewModel @Inject constructor(
         // 切入新影片加载或重试前，先中止旧请求并清空单例播放器残留直连/请求头，避免加载期间“媒体信息”误显上一部片的数据
         detailJob?.cancel()
         playJob?.cancel()
-        tmdbSeasonJob?.cancel()
-        tmdbSeasonDetailId = null
-        inFlightSeasons = emptySet()
-        posterProbeJob?.cancel()
-        originalVodPic = ""
-        originalPosterLoadFailed = false
-        hasAppliedTmdbPosterFallback = false
-        cancelPrefetch()
+        tmdbBridge.resetSeasonState()
+        posterFallbackHelper.reset()
+        playUrlPrefetcher.cancelPrefetch()
         playbackTracker.clearSession()
-        lastHeaders = emptyMap()
-        lastFormat = ""
+        playUrlPrefetcher.resetMetadata()
         players.stop()
 
         detailJob = viewModelScope.launch {
@@ -482,7 +228,7 @@ class DetailViewModel @Inject constructor(
                 }
                 // 优先以权威豆瓣片名并行起跑 TMDB
                 if (targetName.isNotBlank()) {
-                    startTmdbLoad(targetName)
+                    tmdbBridge.startTmdbLoad(targetName)
                 }
                 startAutoCrossSourceResolve(targetName, shouldAutoPlay)
                 return@launch
@@ -491,7 +237,7 @@ class DetailViewModel @Inject constructor(
             // 常规源：立即使用已知入口片名与站源详情并行起跑 TMDB，无需等站源 RTT
             val kickoffName = fallbackVodName.ifBlank { initialVodName }
             if (kickoffName.isNotBlank()) {
-                startTmdbLoad(kickoffName)
+                tmdbBridge.startTmdbLoad(kickoffName)
             }
 
             // 常规源：拉取详情
@@ -543,8 +289,8 @@ class DetailViewModel @Inject constructor(
                     ending = history?.ending ?: 0L,
                 )
             }
-            onVodPosterReady(vod.vodPic)
-            refreshTmdbSeasonEpisodesIfNeeded()
+            posterFallbackHelper.onVodPosterReady(vod.vodPic)
+            tmdbBridge.refreshTmdbSeasonEpisodesIfNeeded()
 
             // 加载该视频历史保存的字幕、音轨、视轨用户偏好并注入播放器
             val currentConfigId = repository.getActiveConfigId().also { activeConfigId = it }
@@ -560,7 +306,7 @@ class DetailViewModel @Inject constructor(
             val currentCleaned = TmdbClient.cleanTitle(kickoffName)
             val realCleaned = TmdbClient.cleanTitle(vod.vodName)
             if (currentCleaned.isBlank() || !currentCleaned.equals(realCleaned, ignoreCase = true)) {
-                startTmdbLoad(vod.vodName)
+                tmdbBridge.startTmdbLoad(vod.vodName)
             }
 
             // 若由历史记录点击进入 (shouldAutoPlay = true)，立即起播当前集
@@ -574,52 +320,7 @@ class DetailViewModel @Inject constructor(
                 _uiState.update { it.copy(isResolvingPlay = false, error = "未找到可播放的剧集") }
             } else if (matchedFlag != null && matchedEp != null) {
                 // 常规进入海报详情页：后台预解析当前集清晰度列表，使详情页即时展示画质选项并提升后续起播速度
-                prefetchPlayUrls(site, matchedFlag, matchedEp)
-            }
-        }
-    }
-
-    private fun prefetchPlayUrls(site: Site, flag: Flag, episode: Episode) {
-        prefetchJob?.cancel()
-        val request = getOrStartResolve(site, flag, episode)
-        prefetchJob = viewModelScope.launch {
-            _uiState.update { it.copy(isResolvingPlay = true) }
-            try {
-                Timber.d("预解析清晰度: site=${site.name}, flag=${flag.flag}, ep=${episode.name}")
-                val result = request.deferred.await()
-                if (result.needSniff) {
-                    _uiState.update {
-                        it.copy(
-                            isResolvingPlay = false,
-                            playUrls = emptyList(),
-                            selectedPlayUrl = null,
-                        )
-                    }
-                    return@launch
-                }
-                val primaryPlayUrl = result.playUrls.firstOrNull { it.url == result.url }
-                    ?: result.playUrls.firstOrNull()
-                    ?: result.url.takeIf { it.isNotBlank() }?.let { PlayUrl("默认", it) }
-
-                lastHeaders = result.header
-                lastFormat = result.format
-
-                _uiState.update {
-                    it.copy(
-                        isResolvingPlay = false,
-                        playUrls = result.playUrls,
-                        selectedPlayUrl = primaryPlayUrl,
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.w(e, "预解析清晰度失败: site=${site.name}, flag=${flag.flag}, ep=${episode.name}")
-                _uiState.update { it.copy(isResolvingPlay = false) }
-            } finally {
-                if (inFlightResolve === request && request.deferred.isCompleted) {
-                    inFlightResolve = null
-                }
+                playUrlPrefetcher.prefetchPlayUrls(site, matchedFlag, matchedEp)
             }
         }
     }
@@ -650,18 +351,18 @@ class DetailViewModel @Inject constructor(
                         autoSearchMessage = null,
                     )
                 }
-                onVodPosterReady(resolvedVod.vodPic)
+                posterFallbackHelper.onVodPosterReady(resolvedVod.vodPic)
                 // 仅当之前未成功启动 TMDB 流程且无详情时才补充启动，避免采集站脏标题推翻豆瓣权威名
-                if (tmdbJob == null && _uiState.value.tmdbDetail == null) {
-                    startTmdbLoad(vodName.ifBlank { validVod.vodName })
+                if (!tmdbBridge.hasStartedOrLoaded()) {
+                    tmdbBridge.startTmdbLoad(vodName.ifBlank { validVod.vodName })
                 } else {
-                    refreshTmdbSeasonEpisodesIfNeeded()
+                    tmdbBridge.refreshTmdbSeasonEpisodesIfNeeded()
                 }
                 if (shouldAutoPlay) {
                     _uiState.update { it.copy(startInFullscreen = true) }
                     playEpisode(flag, ep, 0L)
                 } else {
-                    prefetchPlayUrls(targetSite, flag, ep)
+                    playUrlPrefetcher.prefetchPlayUrls(targetSite, flag, ep)
                 }
             },
             onFailed = { errorMsg ->
@@ -754,7 +455,7 @@ class DetailViewModel @Inject constructor(
         val handled = playbackTracker.handleExitFullscreen(_uiState.value.opening, _uiState.value.ending)
         if (!handled) {
             playJob?.cancel()
-            cancelPrefetch()
+            playUrlPrefetcher.cancelPrefetch()
             _uiState.update { it.copy(isResolvingPlay = false) }
         }
     }
@@ -776,7 +477,7 @@ class DetailViewModel @Inject constructor(
 
         // 1. 若预解析已完成且当前集已持有有效清晰度链接，直接起播实现 0 RTT 极速秒播
         if (resolvedUrl != null) {
-            cancelPrefetch()
+            playUrlPrefetcher.cancelPrefetch()
             playJob?.cancel()
             playbackTracker.saveActiveSessionIfSucceeded(_uiState.value.opening, _uiState.value.ending)
             playbackTracker.clearSession()
@@ -790,7 +491,7 @@ class DetailViewModel @Inject constructor(
                     isResolvingPlay = false,
                 )
             }
-            if (Players.isIsoFormat(resolvedUrl.url, episode.name, lastFormat)) {
+            if (Players.isIsoFormat(resolvedUrl.url, episode.name, playUrlPrefetcher.lastFormat)) {
                 players.stop()
                 Timber.w("检测到 ISO 原盘镜像，拦截播放: site=${site.name}, flag=${flag.flag}, ep=${episode.name}, url=${resolvedUrl.url}")
                 val msg = "检测到该资源为 ISO 原盘镜像，内置播放器暂不支持，请切换其它线路或格式"
@@ -813,18 +514,17 @@ class DetailViewModel @Inject constructor(
             val effectiveStartPosition = if (_uiState.value.opening > 0L) maxOf(startPosition, _uiState.value.opening) else startPosition
             players.play(
                 url = resolvedUrl.url,
-                headers = lastHeaders,
+                headers = playUrlPrefetcher.lastHeaders,
                 title = title,
                 startPosition = effectiveStartPosition,
-                format = lastFormat,
+                format = playUrlPrefetcher.lastFormat,
             )
             return
         }
 
         // 2. 若预解析仍在进行中（且为同一集），取消后台纯 UI 监听协程，直接等待并复用该预解析请求
-        prefetchJob?.cancel()
-        prefetchJob = null
-        val request = getOrStartResolve(site, flag, episode, forceRefresh)
+        playUrlPrefetcher.cancelPrefetchJobOnly()
+        val request = playUrlPrefetcher.getOrStartResolve(site, flag, episode, forceRefresh)
 
         playbackTracker.saveActiveSessionIfSucceeded(_uiState.value.opening, _uiState.value.ending)
         playbackTracker.clearSession()
@@ -846,13 +546,7 @@ class DetailViewModel @Inject constructor(
                 )
             }
 
-            val result = try {
-                request.deferred.await()
-            } finally {
-                if (inFlightResolve === request && request.deferred.isCompleted) {
-                    inFlightResolve = null
-                }
-            }
+            val result = playUrlPrefetcher.awaitResolve(request)
 
             val targetUrl = result.url.ifBlank { result.playUrls.firstOrNull()?.url.orEmpty() }
             val primaryPlayUrl = result.playUrls.firstOrNull { it.url == targetUrl }
@@ -892,8 +586,7 @@ class DetailViewModel @Inject constructor(
                 return@launch
             }
 
-            lastHeaders = result.header
-            lastFormat = result.format
+            playUrlPrefetcher.updateMetadata(result.header, result.format)
             val activeVod = _uiState.value.vod ?: vod
             playbackTracker.createSession(
                 site = site,
@@ -928,7 +621,7 @@ class DetailViewModel @Inject constructor(
         val currentPosition = players.state.value.currentPosition
         _uiState.update { it.copy(selectedPlayUrl = playUrl) }
 
-        if (Players.isIsoFormat(playUrl.url, episode.name, lastFormat)) {
+        if (Players.isIsoFormat(playUrl.url, episode.name, playUrlPrefetcher.lastFormat)) {
             val msg = "检测到该清晰度为 ISO 原盘镜像，内置播放器暂不支持"
             _uiState.update { it.copy(toastMessage = msg) }
             AppToast.show(msg)
@@ -952,10 +645,10 @@ class DetailViewModel @Inject constructor(
             val title = "${vod.vodName} - ${episode.name} (${playUrl.name})"
             players.play(
                 url = playUrl.url,
-                headers = lastHeaders,
+                headers = playUrlPrefetcher.lastHeaders,
                 title = title,
                 startPosition = currentPosition,
-                format = lastFormat,
+                format = playUrlPrefetcher.lastFormat,
             )
         }
         val switchMsg = "已切换画质：${playUrl.name}"
@@ -975,7 +668,7 @@ class DetailViewModel @Inject constructor(
         val isPlayerActive = players.state.value.playUrl.isNotEmpty() ||
             players.state.value.playbackState != PlaybackState.IDLE
         val shouldPlay = playImmediately || isPlayerActive
-        cancelPrefetch()
+        playUrlPrefetcher.cancelPrefetch()
         _uiState.update {
             it.copy(
                 selectedFlag = flag,
@@ -985,13 +678,13 @@ class DetailViewModel @Inject constructor(
                 toastMessage = if (shouldPlay) "切换线路：${flag.flag}" else it.toastMessage,
             )
         }
-        refreshTmdbSeasonEpisodesIfNeeded()
+        tmdbBridge.refreshTmdbSeasonEpisodesIfNeeded()
         if (shouldPlay) {
             playEpisode(flag, targetEp, currentPosition)
         } else {
             val site = _uiState.value.currentSite
             if (site != null) {
-                prefetchPlayUrls(site, flag, targetEp)
+                playUrlPrefetcher.prefetchPlayUrls(site, flag, targetEp)
             }
         }
     }
@@ -1044,7 +737,7 @@ class DetailViewModel @Inject constructor(
 
     fun changeSource(newVod: Vod, shouldAutoPlay: Boolean = true) {
         playJob?.cancel()
-        cancelPrefetch()
+        playUrlPrefetcher.cancelPrefetch()
         playbackTracker.saveActiveSessionIfSucceeded(_uiState.value.opening, _uiState.value.ending)
         playbackTracker.clearSession()
         players.stop()
@@ -1069,119 +762,13 @@ class DetailViewModel @Inject constructor(
         _uiState.update { it.copy(toastMessage = null) }
     }
 
-    fun openTmdbMatchDialog() {
-        val vodName = _uiState.value.vod?.vodName.orEmpty()
-        val currentTitle = _uiState.value.tmdbDetail?.displayTitle
-        tmdbCoordinator.openTmdbMatchDialog(
-            scope = viewModelScope,
-            vodName = vodName,
-            currentDisplayTitle = currentTitle,
-            onReady = { initialKeyword, isConfigured, imageBase ->
-                _uiState.update {
-                    it.copy(
-                        showTmdbMatchDialog = true,
-                        tmdbSearchKeyword = initialKeyword,
-                        tmdbSearchResults = emptyList(),
-                        tmdbSearchError = null,
-                        isTmdbConfigured = isConfigured,
-                        tmdbImageBase = imageBase,
-                    )
-                }
-            },
-            onAutoSearch = { keyword ->
-                searchTmdb(keyword)
-            },
-        )
-    }
+    fun openTmdbMatchDialog() = tmdbBridge.openTmdbMatchDialog()
 
-    fun closeTmdbMatchDialog() {
-        _uiState.update {
-            it.copy(
-                showTmdbMatchDialog = false,
-                isSearchingTmdb = false,
-            )
-        }
-    }
+    fun closeTmdbMatchDialog() = tmdbBridge.closeTmdbMatchDialog()
 
-    fun searchTmdb(query: String) {
-        tmdbCoordinator.searchTmdb(
-            scope = viewModelScope,
-            query = query,
-            onStart = { trimmed ->
-                _uiState.update {
-                    it.copy(
-                        isSearchingTmdb = true,
-                        tmdbSearchKeyword = trimmed,
-                        tmdbSearchError = null,
-                        isTmdbConfigured = true,
-                    )
-                }
-            },
-            onSuccess = { results, errorMsg ->
-                _uiState.update {
-                    it.copy(
-                        isSearchingTmdb = false,
-                        tmdbSearchResults = results,
-                        tmdbSearchError = errorMsg,
-                    )
-                }
-            },
-            onError = { errorMsg, isNotConfigured ->
-                _uiState.update {
-                    it.copy(
-                        isSearchingTmdb = false,
-                        isTmdbConfigured = !isNotConfigured,
-                        tmdbSearchError = errorMsg,
-                    )
-                }
-            },
-        )
-    }
+    fun searchTmdb(query: String) = tmdbBridge.searchTmdb(query)
 
-    fun applyTmdbMatch(media: TmdbMedia) {
-        val vodName = _uiState.value.vod?.vodName.orEmpty()
-        tmdbCoordinator.applyTmdbMatch(
-            scope = viewModelScope,
-            media = media,
-            vodName = vodName,
-            onStart = {
-                _uiState.update { it.copy(isSearchingTmdb = true) }
-            },
-            onSuccess = { detail, imageBase ->
-                tmdbSeasonJob?.cancel()
-                tmdbSeasonDetailId = null
-                inFlightSeasons = emptySet()
-                _uiState.update {
-                    it.copy(
-                        tmdbDetail = detail,
-                        tmdbImageBase = imageBase,
-                        tmdbEpisodesBySeason = emptyMap(),
-                        quickPoster = TmdbClient.imageUrl(imageBase, detail.posterPath, "w780").ifEmpty { null },
-                        quickBackdrop = TmdbClient.imageUrl(imageBase, detail.backdropPath, "w1280").ifEmpty { null },
-                        showTmdbMatchDialog = false,
-                        isSearchingTmdb = false,
-                        toastMessage = "已修正匹配为《${detail.displayTitle}》",
-                    )
-                }
-                applyTmdbPosterFallbackIfNeeded()
-                refreshTmdbSeasonEpisodesIfNeeded()
-                playbackTracker.updateTmdbInfo(detail, imageBase)
-                if (vodName.isNotBlank()) {
-                    viewModelScope.launch {
-                        archiveRepository.upgradeTitleToTmdbIfExists(vodName, detail, imageBase)
-                    }
-                }
-            },
-            onError = { errorMsg ->
-                _uiState.update {
-                    it.copy(
-                        isSearchingTmdb = false,
-                        toastMessage = errorMsg,
-                    )
-                }
-            },
-        )
-    }
+    fun applyTmdbMatch(media: TmdbMedia) = tmdbBridge.applyTmdbMatch(media)
 
     fun setOpening() {
         val duration = players.state.value.duration
@@ -1278,7 +865,7 @@ class DetailViewModel @Inject constructor(
 
     fun selectTrack(track: PlayerTrack) {
         if (!track.isSupported) {
-            com.mewbox.tv.util.AppToast.show("当前设备暂不支持该音轨解码 (${track.name})")
+            AppToast.show("当前设备暂不支持该音轨解码 (${track.name})")
             return
         }
         val key = getEffectiveHistoryKey()
@@ -1288,7 +875,7 @@ class DetailViewModel @Inject constructor(
             }
         }
         if (!success) {
-            com.mewbox.tv.util.AppToast.show("当前设备暂不支持该音轨解码，已保持原音轨")
+            AppToast.show("当前设备暂不支持该音轨解码，已保持原音轨")
         }
     }
 
@@ -1314,14 +901,9 @@ class DetailViewModel @Inject constructor(
         super.onCleared()
         detailJob?.cancel()
         playJob?.cancel()
-        tmdbSeasonJob?.cancel()
-        tmdbSeasonDetailId = null
-        inFlightSeasons = emptySet()
-        posterProbeJob?.cancel()
-        originalVodPic = ""
-        originalPosterLoadFailed = false
-        hasAppliedTmdbPosterFallback = false
-        cancelPrefetch()
+        tmdbBridge.cancelAll()
+        posterFallbackHelper.reset()
+        playUrlPrefetcher.cancelPrefetch()
         sourceCoordinator.cancelAll()
         playbackTracker.handleCleared(_uiState.value.opening, _uiState.value.ending)
     }

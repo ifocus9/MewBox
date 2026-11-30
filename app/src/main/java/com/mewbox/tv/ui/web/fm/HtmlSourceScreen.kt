@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -68,6 +67,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mewbox.tv.bean.Config
+import com.mewbox.tv.ui.components.MewProgressBar
 import com.mewbox.tv.ui.setting.ConfigDialog
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -249,19 +249,16 @@ fun HtmlSourceScreen(
             }
         }
 
-        // 顶部 3dp 网页加载进度条
+        // 顶部细网页加载进度条
         AnimatedVisibility(
             visible = webState.isLoading && webState.progress in 1..99 && !webState.isFullscreenVideo,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            LinearProgressIndicator(
-                progress = { webState.progress / 100f },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp),
-                color = MaterialTheme.colorScheme.primary,
+            MewProgressBar(
+                progress = webState.progress / 100f,
+                modifier = Modifier.fillMaxWidth(),
                 trackColor = Color.Transparent,
             )
         }

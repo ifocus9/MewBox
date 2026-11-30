@@ -5,8 +5,8 @@ enum class AppMode(
     val storageValue: String,
     val label: String,
 ) {
-    Video("video", "影音模式"),
-    Reader("reader", "阅读模式"),
+    Video("video", "影音"),
+    Reader("reader", "阅读"),
     ;
 
     companion object {
