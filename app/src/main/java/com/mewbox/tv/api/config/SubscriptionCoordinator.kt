@@ -3,8 +3,10 @@ package com.mewbox.tv.api.config
 import android.content.Context
 import android.net.Uri
 import com.fongmi.nodejs.NodeBundle
+import com.mewbox.tv.bean.HistoryRebinder
 import com.mewbox.tv.db.ConfigDao
 import com.mewbox.tv.db.HistoryDao
+import com.mewbox.tv.db.TrackDao
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
 import java.io.File
@@ -24,8 +26,17 @@ class SubscriptionCoordinator @Inject constructor(
     private val localImporter: LocalSourceImporter,
     private val configDao: ConfigDao,
     private val historyDao: HistoryDao,
+    private val trackDao: TrackDao?,
     private val settings: SettingsRepository,
 ) {
+    constructor(
+        context: Context,
+        vodConfig: VodConfig,
+        localImporter: LocalSourceImporter,
+        configDao: ConfigDao,
+        historyDao: HistoryDao,
+        settings: SettingsRepository,
+    ) : this(context, vodConfig, localImporter, configDao, historyDao, null, settings)
     /** 订阅动作完成后的结果摘要 */
     sealed class ActionResult {
         data class Imported(
@@ -64,6 +75,7 @@ class SubscriptionCoordinator @Inject constructor(
                 existingConfigId = oldConfig?.id.orEmpty(),
             )
             vodConfig.pruneOrphanStorage()
+            rebindHistoriesForUrl(outcome.loadedUrl)
             val msg = formatImportMessage(outcome)
             return ActionResult.Imported(
                 message = msg,
@@ -100,6 +112,7 @@ class SubscriptionCoordinator @Inject constructor(
         if (isEdit && trimmedOldUrl != targetUrl) {
             vodConfig.pruneOrphanStorage()
         }
+        rebindHistoriesForUrl(targetUrl)
         val msg = if (count == 0) "已导入网页订阅源" else "导入成功：$count 个站点"
         return ActionResult.Imported(
             message = msg,
@@ -117,6 +130,7 @@ class SubscriptionCoordinator @Inject constructor(
             configId = configId,
             replaceUrl = replaceUrl,
         )
+        rebindHistoriesForUrl(targetUrl)
         val msg = if (count == 0) "已切换至网页订阅源" else "订阅切换成功（共 $count 个站点）"
         return ActionResult.Imported(
             message = msg,
@@ -137,6 +151,29 @@ class SubscriptionCoordinator @Inject constructor(
         }
         vodConfig.pruneOrphanStorage()
         return null
+    }
+
+    /** 情况 B：先同步后添订阅时，按 configUrl 将未对齐的播放历史与轨偏好事务重映射至当前订阅 */
+    private suspend fun rebindHistoriesForUrl(url: String) {
+        val config = configDao.find(url) ?: return
+        val plan = HistoryRebinder.planForConfig(
+            config = config,
+            allHistories = historyDao.getAll(),
+            allTracks = trackDao?.getAll().orEmpty(),
+        )
+        if (plan.isEmpty) return
+        if (plan.deleteTrackKeys.isNotEmpty()) {
+            trackDao?.deleteByKeys(plan.deleteTrackKeys)
+        }
+        if (plan.deleteHistoryKeys.isNotEmpty()) {
+            historyDao.deleteByKeys(plan.deleteHistoryKeys)
+        }
+        if (plan.upsertHistories.isNotEmpty()) {
+            historyDao.upsertAll(plan.upsertHistories)
+        }
+        if (plan.upsertTracks.isNotEmpty()) {
+            trackDao?.upsertAll(plan.upsertTracks)
+        }
     }
 
     private fun isManagedLocalUrl(url: String): Boolean {

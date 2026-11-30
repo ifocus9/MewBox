@@ -2,6 +2,8 @@ package com.mewbox.tv
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -101,9 +103,11 @@ import com.mewbox.tv.api.config.VodConfig
 import com.mewbox.tv.bean.AppMode
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.domain.SiteRepository
+import com.mewbox.tv.domain.sync.SyncCoordinator
 import com.mewbox.tv.engine.nodejs.NodeBootStage
 import com.mewbox.tv.engine.nodejs.NodeRuntime
 import com.mewbox.tv.player.Players
+import com.mewbox.tv.ui.archive.MediaArchiveScreen
 import com.mewbox.tv.ui.detail.DetailScreen
 import com.mewbox.tv.ui.detail.DirectPlayScreen
 import com.mewbox.tv.ui.history.HistoryScreen
@@ -119,6 +123,7 @@ import com.mewbox.tv.ui.reader.setting.ReaderSettingsScreen
 import com.mewbox.tv.ui.search.SearchScreen
 import com.mewbox.tv.ui.setting.SettingsScreen
 import com.mewbox.tv.ui.setting.TmdbSettingsScreen
+import com.mewbox.tv.ui.setting.WebDavSettingsScreen
 import com.mewbox.tv.ui.theme.DARK_WINDOW_BG_ARGB
 import com.mewbox.tv.ui.theme.LIGHT_WINDOW_BG_ARGB
 import com.mewbox.tv.ui.theme.LiquidGlassDefaults
@@ -151,11 +156,29 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var htmlWebController: HtmlWebController
     @Inject lateinit var settings: SettingsRepository
     @Inject lateinit var players: Players
+    @Inject lateinit var syncCoordinator: SyncCoordinator
 
     private val readerDeepLinkChannel = Channel<String>(Channel.BUFFERED)
+    private var connectivityManager: ConnectivityManager? = null
+    private var hadNetworkLoss: Boolean = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (hadNetworkLoss) {
+                hadNetworkLoss = false
+                syncCoordinator.onNetworkAvailable()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            hadNetworkLoss = true
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        connectivityManager = getSystemService(ConnectivityManager::class.java)?.also { cm ->
+            runCatching { cm.registerDefaultNetworkCallback(networkCallback) }
+        }
         extractReaderBookId(intent)?.let { readerDeepLinkChannel.trySend(it) }
         val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -246,10 +269,19 @@ class MainActivity : ComponentActivity() {
                 nodeRuntime.warmUpIfNecessary()
             }
         }
+        syncCoordinator.onAppForeground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        syncCoordinator.onAppBackground()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        connectivityManager?.let { cm ->
+            runCatching { cm.unregisterNetworkCallback(networkCallback) }
+        }
         if (isFinishing) {
             htmlWebController.destroyWebView()
             if (!nodeRuntime.shouldKeepAliveOnExit()) {
@@ -411,6 +443,8 @@ private fun MainScreen(
                             onNavigateToSearch = navigateToSearch,
                             onNavigateToPlayFromHistory = navigateToPlayFromHistory,
                             onNavigateToTmdb = { nav.navigate("tmdb_settings") },
+                            onNavigateToArchive = { nav.navigate("media_archive?tab=watch") },
+                            onNavigateToWebDav = { nav.navigate("webdav_settings") },
                             onSwitchToReaderMode = { switchAppMode(AppMode.Reader) },
                         )
                     }
@@ -429,6 +463,8 @@ private fun MainScreen(
                     ReaderSettingsScreen(
                         onBack = { nav.popBackStack() },
                         onSwitchToVideoMode = { switchAppMode(AppMode.Video) },
+                        onNavigateToArchive = { nav.navigate("media_archive?tab=reading") },
+                        onNavigateToWebDav = { nav.navigate("webdav_settings") },
                     )
                 }
                 composable(
@@ -451,6 +487,8 @@ private fun MainScreen(
                         SettingsScreen(
                             onSwitchToHome = { nav.popBackStack("main", inclusive = false) },
                             onNavigateToTmdb = { nav.navigate("tmdb_settings") },
+                            onNavigateToArchive = { nav.navigate("media_archive?tab=watch") },
+                            onNavigateToWebDav = { nav.navigate("webdav_settings") },
                             onSwitchToReaderMode = { switchAppMode(AppMode.Reader) },
                         )
                     }
@@ -458,6 +496,30 @@ private fun MainScreen(
                 composable(route = "tmdb_settings") {
                     TmdbSettingsScreen(
                         onBack = { nav.popBackStack() },
+                    )
+                }
+                composable(route = "webdav_settings") {
+                    WebDavSettingsScreen(
+                        onBack = { nav.popBackStack() },
+                    )
+                }
+                composable(
+                    route = "media_archive?tab={tab}",
+                    arguments = listOf(
+                        navArgument("tab") {
+                            type = NavType.StringType
+                            defaultValue = "watch"
+                        },
+                    ),
+                ) { backStackEntry ->
+                    val initialTab = backStackEntry.arguments?.getString("tab") ?: "watch"
+                    MediaArchiveScreen(
+                        initialTab = initialTab,
+                        onBack = { nav.popBackStack() },
+                        onNavigateToSearch = navigateToSearch,
+                        onOpenBook = { bookId ->
+                            nav.navigate("reader/${Uri.encode(bookId)}")
+                        },
                     )
                 }
                 composable(
@@ -638,6 +700,8 @@ private fun MainTabScreen(
     onNavigateToSearch: (String) -> Unit,
     onNavigateToPlayFromHistory: (String, String, String, String) -> Unit,
     onNavigateToTmdb: () -> Unit,
+    onNavigateToArchive: () -> Unit,
+    onNavigateToWebDav: () -> Unit,
     onSwitchToReaderMode: () -> Unit,
 ) {
     val pagerState = rememberPagerState(pageCount = { Tab.entries.size })
@@ -725,6 +789,8 @@ private fun MainTabScreen(
                                 scope.launch { pagerState.animateScrollToPage(0) }
                             },
                             onNavigateToTmdb = onNavigateToTmdb,
+                            onNavigateToArchive = onNavigateToArchive,
+                            onNavigateToWebDav = onNavigateToWebDav,
                             onSwitchToReaderMode = onSwitchToReaderMode,
                         )
                     }

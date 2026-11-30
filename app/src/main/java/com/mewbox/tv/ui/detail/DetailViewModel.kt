@@ -18,6 +18,7 @@ import com.mewbox.tv.bean.Result
 import com.mewbox.tv.bean.Site
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.domain.SiteRepository
+import com.mewbox.tv.domain.archive.ArchiveRepository
 import com.mewbox.tv.player.PlaybackState
 import com.mewbox.tv.player.PlayerTrack
 import com.mewbox.tv.player.Players
@@ -41,6 +42,7 @@ import javax.inject.Inject
 @HiltViewModel
 class DetailViewModel @Inject constructor(
     private val repository: SiteRepository,
+    private val archiveRepository: ArchiveRepository,
     private val playbackTracker: DetailPlaybackTracker,
     private val tmdbCoordinator: DetailTmdbCoordinator,
     private val sourceCoordinator: DetailSourceCoordinator,
@@ -168,6 +170,13 @@ class DetailViewModel @Inject constructor(
                 }
                 applyTmdbPosterFallbackIfNeeded()
                 refreshTmdbSeasonEpisodesIfNeeded()
+                playbackTracker.updateTmdbInfo(detail, imageBase)
+                val vodName = _uiState.value.vod?.vodName.orEmpty()
+                if (vodName.isNotBlank()) {
+                    viewModelScope.launch {
+                        archiveRepository.upgradeTitleToTmdbIfExists(vodName, detail, imageBase)
+                    }
+                }
             },
         )
     }
@@ -790,7 +799,16 @@ class DetailViewModel @Inject constructor(
                 players.reportError(msg, resolvedUrl.url)
                 return
             }
-            playbackTracker.createSession(site, vod, flag, episode, _uiState.value.opening, _uiState.value.ending)
+            playbackTracker.createSession(
+                site = site,
+                vod = vod,
+                flag = flag,
+                episode = episode,
+                opening = _uiState.value.opening,
+                ending = _uiState.value.ending,
+                tmdbDetail = _uiState.value.tmdbDetail,
+                tmdbImageBase = _uiState.value.tmdbImageBase,
+            )
             val title = "${vod.vodName} - ${episode.name} (${resolvedUrl.name})"
             val effectiveStartPosition = if (_uiState.value.opening > 0L) maxOf(startPosition, _uiState.value.opening) else startPosition
             players.play(
@@ -877,7 +895,16 @@ class DetailViewModel @Inject constructor(
             lastHeaders = result.header
             lastFormat = result.format
             val activeVod = _uiState.value.vod ?: vod
-            playbackTracker.createSession(site, activeVod, flag, episode, _uiState.value.opening, _uiState.value.ending)
+            playbackTracker.createSession(
+                site = site,
+                vod = activeVod,
+                flag = flag,
+                episode = episode,
+                opening = _uiState.value.opening,
+                ending = _uiState.value.ending,
+                tmdbDetail = _uiState.value.tmdbDetail,
+                tmdbImageBase = _uiState.value.tmdbImageBase,
+            )
 
             val title = "${vod.vodName} - ${episode.name} (${primaryPlayUrl.name})"
             val op = _uiState.value.opening
@@ -912,7 +939,16 @@ class DetailViewModel @Inject constructor(
         val isPlayerActive = players.state.value.playUrl.isNotEmpty() ||
             players.state.value.playbackState != PlaybackState.IDLE
         if (isPlayerActive) {
-            playbackTracker.createSession(site, vod, flag, episode, _uiState.value.opening, _uiState.value.ending)
+            playbackTracker.createSession(
+                site = site,
+                vod = vod,
+                flag = flag,
+                episode = episode,
+                opening = _uiState.value.opening,
+                ending = _uiState.value.ending,
+                tmdbDetail = _uiState.value.tmdbDetail,
+                tmdbImageBase = _uiState.value.tmdbImageBase,
+            )
             val title = "${vod.vodName} - ${episode.name} (${playUrl.name})"
             players.play(
                 url = playUrl.url,
@@ -1129,6 +1165,12 @@ class DetailViewModel @Inject constructor(
                 }
                 applyTmdbPosterFallbackIfNeeded()
                 refreshTmdbSeasonEpisodesIfNeeded()
+                playbackTracker.updateTmdbInfo(detail, imageBase)
+                if (vodName.isNotBlank()) {
+                    viewModelScope.launch {
+                        archiveRepository.upgradeTitleToTmdbIfExists(vodName, detail, imageBase)
+                    }
+                }
             },
             onError = { errorMsg ->
                 _uiState.update {

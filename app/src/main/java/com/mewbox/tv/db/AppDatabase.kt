@@ -13,8 +13,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.mewbox.tv.bean.BookEntity
 import com.mewbox.tv.bean.Config
 import com.mewbox.tv.bean.History
+import com.mewbox.tv.bean.ReadingRecordEntity
 import com.mewbox.tv.bean.Site
+import com.mewbox.tv.bean.SyncTombstoneEntity
 import com.mewbox.tv.bean.TrackPreference
+import com.mewbox.tv.bean.WatchRecordEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -88,8 +91,17 @@ interface HistoryDao {
     @Query("SELECT * FROM history ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<History>>
 
+    @Query("SELECT * FROM history ORDER BY updatedAt DESC")
+    suspend fun getAll(): List<History>
+
+    @Query("SELECT COUNT(*) FROM history")
+    fun observeCount(): Flow<Int>
+
     @Query("SELECT * FROM history WHERE configId = :configId ORDER BY updatedAt DESC")
     fun observeByConfig(configId: String): Flow<List<History>>
+
+    @Query("SELECT * FROM history WHERE configId = :configId ORDER BY updatedAt DESC")
+    suspend fun getByConfig(configId: String): List<History>
 
     @Query("SELECT * FROM history WHERE `key` = :key")
     suspend fun get(key: String): History?
@@ -100,8 +112,14 @@ interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(history: History)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(histories: List<History>)
+
     @Query("DELETE FROM history WHERE `key` = :key")
     suspend fun delete(key: String)
+
+    @Query("DELETE FROM history WHERE `key` IN (:keys)")
+    suspend fun deleteByKeys(keys: List<String>)
 
     @Query("DELETE FROM history WHERE configId = :configId")
     suspend fun clearByConfig(configId: String)
@@ -121,6 +139,9 @@ interface HistoryDao {
 
 @Dao
 interface TrackDao {
+    @Query("SELECT * FROM track_preference")
+    suspend fun getAll(): List<TrackPreference>
+
     @Query("SELECT * FROM track_preference WHERE `key` = :key")
     suspend fun findByKey(key: String): List<TrackPreference>
 
@@ -130,11 +151,17 @@ interface TrackDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(preference: TrackPreference)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(preferences: List<TrackPreference>)
+
     @Query("DELETE FROM track_preference WHERE `key` = :key AND type = :type")
     suspend fun delete(key: String, type: Int)
 
     @Query("DELETE FROM track_preference WHERE `key` = :key")
     suspend fun deleteByKey(key: String)
+
+    @Query("DELETE FROM track_preference WHERE `key` IN (:keys)")
+    suspend fun deleteByKeys(keys: List<String>)
 
     @Query("DELETE FROM track_preference")
     suspend fun clear()
@@ -145,14 +172,23 @@ interface BookDao {
     @Query("SELECT * FROM book ORDER BY lastReadAt DESC, addedAt DESC")
     fun observeAll(): Flow<List<BookEntity>>
 
+    @Query("SELECT * FROM book ORDER BY lastReadAt DESC, addedAt DESC")
+    suspend fun getAll(): List<BookEntity>
+
     @Query("SELECT * FROM book WHERE id = :id LIMIT 1")
     fun observeById(id: String): Flow<BookEntity?>
 
     @Query("SELECT * FROM book WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): BookEntity?
 
+    @Query("SELECT * FROM book WHERE contentHash = :contentHash AND contentHash != '' LIMIT 1")
+    suspend fun findByContentHash(contentHash: String): BookEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(book: BookEntity)
+
+    @Query("UPDATE book SET contentHash = :contentHash WHERE id = :bookId")
+    suspend fun updateContentHash(bookId: String, contentHash: String)
 
     @Query(
         """
@@ -181,13 +217,116 @@ interface BookDao {
     suspend fun deleteById(bookId: String)
 }
 
-@Database(entities = [Config::class, Site::class, History::class, TrackPreference::class, BookEntity::class], version = 9, exportSchema = true)
+@Dao
+interface WatchRecordDao {
+    @Query("SELECT * FROM watch_record ORDER BY lastWatchedAt DESC, updatedAt DESC")
+    fun observeAll(): Flow<List<WatchRecordEntity>>
+
+    @Query("SELECT * FROM watch_record WHERE status = :status ORDER BY lastWatchedAt DESC, updatedAt DESC")
+    fun observeByStatus(status: String): Flow<List<WatchRecordEntity>>
+
+    @Query("SELECT COUNT(*) FROM watch_record")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT * FROM watch_record ORDER BY lastWatchedAt DESC, updatedAt DESC")
+    suspend fun getAll(): List<WatchRecordEntity>
+
+    @Query("SELECT * FROM watch_record WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): WatchRecordEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(record: WatchRecordEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(records: List<WatchRecordEntity>)
+
+    @Query("DELETE FROM watch_record WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM watch_record")
+    suspend fun clear()
+}
+
+@Dao
+interface ReadingRecordDao {
+    @Query("SELECT * FROM reading_record ORDER BY lastReadAt DESC, updatedAt DESC")
+    fun observeAll(): Flow<List<ReadingRecordEntity>>
+
+    @Query("SELECT * FROM reading_record WHERE status = :status ORDER BY lastReadAt DESC, updatedAt DESC")
+    fun observeByStatus(status: String): Flow<List<ReadingRecordEntity>>
+
+    @Query("SELECT COUNT(*) FROM reading_record")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT * FROM reading_record ORDER BY lastReadAt DESC, updatedAt DESC")
+    suspend fun getAll(): List<ReadingRecordEntity>
+
+    @Query("SELECT * FROM reading_record WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): ReadingRecordEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(record: ReadingRecordEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(records: List<ReadingRecordEntity>)
+
+    @Query("DELETE FROM reading_record WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM reading_record")
+    suspend fun clear()
+}
+
+@Dao
+interface SyncTombstoneDao {
+    @Query("SELECT * FROM sync_tombstone")
+    suspend fun getAll(): List<SyncTombstoneEntity>
+
+    @Query("SELECT * FROM sync_tombstone WHERE entityType IN (:types)")
+    suspend fun getByTypes(types: List<String>): List<SyncTombstoneEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(tombstone: SyncTombstoneEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(tombstones: List<SyncTombstoneEntity>)
+
+    @Query("DELETE FROM sync_tombstone WHERE entityType = :entityType AND syncKey = :syncKey")
+    suspend fun delete(entityType: String, syncKey: String)
+
+    @Query("DELETE FROM sync_tombstone WHERE deletedAt < :thresholdMs")
+    suspend fun deleteOlderThan(thresholdMs: Long)
+
+    @Query("DELETE FROM sync_tombstone WHERE entityType IN (:types)")
+    suspend fun clearByTypes(types: List<String>)
+
+    @Query("DELETE FROM sync_tombstone")
+    suspend fun clear()
+}
+
+@Database(
+    entities = [
+        Config::class,
+        Site::class,
+        History::class,
+        TrackPreference::class,
+        BookEntity::class,
+        WatchRecordEntity::class,
+        ReadingRecordEntity::class,
+        SyncTombstoneEntity::class,
+    ],
+    version = 10,
+    exportSchema = true,
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun siteDao(): SiteDao
     abstract fun configDao(): ConfigDao
     abstract fun historyDao(): HistoryDao
     abstract fun trackDao(): TrackDao
     abstract fun bookDao(): BookDao
+    abstract fun watchRecordDao(): WatchRecordDao
+    abstract fun readingRecordDao(): ReadingRecordDao
+    abstract fun syncTombstoneDao(): SyncTombstoneDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -315,6 +454,78 @@ abstract class AppDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+            }
+        }
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `watch_record` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `year` TEXT NOT NULL DEFAULT '',
+                        `mediaType` TEXT NOT NULL DEFAULT 'unknown',
+                        `posterUrl` TEXT NOT NULL DEFAULT '',
+                        `tmdbId` INTEGER,
+                        `status` TEXT NOT NULL DEFAULT 'watching',
+                        `lastEpisodeName` TEXT NOT NULL DEFAULT '',
+                        `lastEpisodeIndex` INTEGER NOT NULL DEFAULT 0,
+                        `totalEpisodes` INTEGER NOT NULL DEFAULT 0,
+                        `progress` REAL NOT NULL DEFAULT 0.0,
+                        `watchCount` INTEGER NOT NULL DEFAULT 1,
+                        `totalWatchedSeconds` INTEGER NOT NULL DEFAULT 0,
+                        `timezoneId` TEXT NOT NULL DEFAULT '',
+                        `firstWatchedAt` INTEGER NOT NULL DEFAULT 0,
+                        `lastWatchedAt` INTEGER NOT NULL DEFAULT 0,
+                        `finishedAt` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_watch_last_at` ON `watch_record` (`lastWatchedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_watch_status` ON `watch_record` (`status`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reading_record` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT NOT NULL DEFAULT '',
+                        `format` TEXT NOT NULL DEFAULT 'txt',
+                        `status` TEXT NOT NULL DEFAULT 'reading',
+                        `chapterCount` INTEGER NOT NULL DEFAULT 0,
+                        `lastChapterIndex` INTEGER NOT NULL DEFAULT 0,
+                        `lastChapterTitle` TEXT NOT NULL DEFAULT '',
+                        `lastCharOffset` INTEGER NOT NULL DEFAULT 0,
+                        `lastTtsSentenceIndex` INTEGER NOT NULL DEFAULT 0,
+                        `progress` REAL NOT NULL DEFAULT 0.0,
+                        `totalReadSeconds` INTEGER NOT NULL DEFAULT 0,
+                        `timezoneId` TEXT NOT NULL DEFAULT '',
+                        `firstReadAt` INTEGER NOT NULL DEFAULT 0,
+                        `lastReadAt` INTEGER NOT NULL DEFAULT 0,
+                        `finishedAt` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_reading_last_at` ON `reading_record` (`lastReadAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_reading_status` ON `reading_record` (`status`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_tombstone` (
+                        `entityType` TEXT NOT NULL,
+                        `syncKey` TEXT NOT NULL,
+                        `deletedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`entityType`, `syncKey`)
+                    )
+                    """.trimIndent(),
+                )
+
+                db.execSQL("ALTER TABLE `book` ADD COLUMN `contentHash` TEXT NOT NULL DEFAULT ''")
             }
         }
     }

@@ -6,13 +6,18 @@ import com.mewbox.tv.api.douban.DoubanApi
 import com.mewbox.tv.api.net.HostInterceptor
 import com.mewbox.tv.api.net.HostMapping
 import com.mewbox.tv.api.net.SSLCompat
+import com.mewbox.tv.api.sync.RemoteSyncStorage
+import com.mewbox.tv.api.sync.WebDavSyncStorage
 import com.mewbox.tv.catvod.SpiderLoader
 import com.mewbox.tv.db.AppDatabase
 import com.mewbox.tv.db.BookDao
 import com.mewbox.tv.db.ConfigDao
 import com.mewbox.tv.db.HistoryDao
+import com.mewbox.tv.db.ReadingRecordDao
 import com.mewbox.tv.db.SiteDao
+import com.mewbox.tv.db.SyncTombstoneDao
 import com.mewbox.tv.db.TrackDao
+import com.mewbox.tv.db.WatchRecordDao
 import com.mewbox.tv.engine.nodejs.NodeSpiderLoader
 import com.mewbox.tv.engine.t4.T4SpiderLoader
 import dagger.Binds
@@ -82,6 +87,17 @@ object NetworkModule {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
+
+    /** WebDAV 云同步专用：使用系统标准 TLS（严禁套用源 API 的 SSLCompat），支持重定向。 */
+    @Provides @Singleton @Named("webdav")
+    fun webdavClient(): OkHttpClient =
+        OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
 }
 
 @Module
@@ -99,6 +115,7 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .fallbackToDestructiveMigration()
             .build()
@@ -108,6 +125,9 @@ object DatabaseModule {
     @Provides fun historyDao(db: AppDatabase): HistoryDao = db.historyDao()
     @Provides fun trackDao(db: AppDatabase): TrackDao = db.trackDao()
     @Provides fun bookDao(db: AppDatabase): BookDao = db.bookDao()
+    @Provides fun watchRecordDao(db: AppDatabase): WatchRecordDao = db.watchRecordDao()
+    @Provides fun readingRecordDao(db: AppDatabase): ReadingRecordDao = db.readingRecordDao()
+    @Provides fun syncTombstoneDao(db: AppDatabase): SyncTombstoneDao = db.syncTombstoneDao()
 }
 
 /** 引擎注册：新增 Node.js / QuickJS 引擎时只需在此再加一个 @IntoSet 绑定。 */
@@ -119,4 +139,11 @@ abstract class EngineModule {
 
     @Binds @IntoSet
     abstract fun bindNode(loader: NodeSpiderLoader): SpiderLoader
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class SyncModule {
+    @Binds @Singleton
+    abstract fun bindRemoteSyncStorage(impl: WebDavSyncStorage): RemoteSyncStorage
 }

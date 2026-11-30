@@ -9,6 +9,7 @@ import com.fongmi.nodejs.NodeClient
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.config.SubscriptionCoordinator
 import com.mewbox.tv.api.config.VodConfig
+import com.mewbox.tv.api.sync.WebDavConfigRepository
 import com.mewbox.tv.api.tmdb.TmdbRepository
 import com.mewbox.tv.bean.Config
 import com.mewbox.tv.bean.Site
@@ -18,6 +19,7 @@ import com.mewbox.tv.bean.TmdbConfig
 import com.mewbox.tv.catvod.SpiderRouter
 import com.mewbox.tv.db.ConfigDao
 import com.mewbox.tv.db.SiteDao
+import com.mewbox.tv.domain.archive.ArchiveRepository
 import com.mewbox.tv.engine.nodejs.NodeRuntime
 import com.mewbox.tv.engine.nodejs.NodeT4Endpoint
 import com.mewbox.tv.ui.theme.applyApplicationNightMode
@@ -56,6 +58,8 @@ data class SettingsUiState(
     val t4LocalUrl: String = "",
     val t4LanUrl: String = "",
     val batteryOptimizationIgnored: Boolean = true,
+    val archiveTotalCount: Int = 0,
+    val webDavEnabled: Boolean = false,
     val importing: Boolean = false,
     /** 是否展示导入遮罩：Node.js 源交给全局 loading，避免两层提示叠加 */
     val showImportOverlay: Boolean = false,
@@ -73,6 +77,8 @@ class SettingsViewModel @Inject constructor(
     private val router: SpiderRouter,
     private val tmdbRepository: TmdbRepository,
     private val nodeRuntime: NodeRuntime,
+    archiveRepository: ArchiveRepository,
+    webDavConfigRepository: WebDavConfigRepository,
 ) : ViewModel() {
 
     private data class Transient(
@@ -163,7 +169,12 @@ class SettingsViewModel @Inject constructor(
         )
     }
 
-    val uiState: StateFlow<SettingsUiState> = combine(baseDataFlow, t4ShareFlow) { base, t4 ->
+    private val archiveSyncFlow = combine(
+        archiveRepository.observeTotalArchiveCount(),
+        webDavConfigRepository.configFlow,
+    ) { archiveCount, webdav -> archiveCount to webdav.enabled }
+
+    val uiState: StateFlow<SettingsUiState> = combine(baseDataFlow, t4ShareFlow, archiveSyncFlow) { base, t4, (archiveCount, webDavEnabled) ->
         SettingsUiState(
             sites = base.sites.filter { !it.hide }.map { SiteItem(it, router.isSupported(it)) },
             configs = base.configs,
@@ -179,6 +190,8 @@ class SettingsViewModel @Inject constructor(
             t4LocalUrl = NodeT4Endpoint.buildLocalT4Url(t4.serverAddress),
             t4LanUrl = NodeT4Endpoint.buildLanT4Url(t4.serverAddress, t4.lanIp),
             batteryOptimizationIgnored = t4.batteryIgnored,
+            archiveTotalCount = archiveCount,
+            webDavEnabled = webDavEnabled,
             importing = base.transient.importing,
             showImportOverlay = base.transient.importing && base.transient.showOverlay,
             message = base.transient.message,

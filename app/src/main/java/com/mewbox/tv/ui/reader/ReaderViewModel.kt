@@ -1,8 +1,12 @@
 package com.mewbox.tv.ui.reader
 
+import android.os.SystemClock
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import com.mewbox.tv.api.config.ReaderSettingsRepository
 import com.mewbox.tv.bean.BookEntity
 import com.mewbox.tv.bean.ChapterContent
@@ -74,6 +78,8 @@ class ReaderViewModel @Inject constructor(
     private val internal = MutableStateFlow(InternalState())
     private var saveProgressJob: Job? = null
     private var isLoadingAdjacent = false
+    private val sessionOpenedElapsedMs: Long = SystemClock.elapsedRealtime()
+    private val exitFlushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val ttsState: StateFlow<TtsUiState> = ttsController.state
 
@@ -384,5 +390,28 @@ class ReaderViewModel @Inject constructor(
             acc += p.length + 1
         }
         return offsets
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        saveProgressJob?.cancel()
+        if (bookId.isNotBlank() && internal.value.book != null) {
+            val deltaSeconds = ((SystemClock.elapsedRealtime() - sessionOpenedElapsedMs) / 1000L).coerceAtLeast(0L)
+            val snap = internal.value
+            exitFlushScope.launch {
+                bookRepository.updateProgress(
+                    bookId = bookId,
+                    chapterIndex = snap.chapterIndex,
+                    charOffset = snap.currentCharOffset,
+                    ttsSentenceIndex = if (ttsController.state.value.bookId == bookId) {
+                        ttsController.state.value.sentenceIndex.coerceAtLeast(0)
+                    } else {
+                        snap.book?.lastTtsSentenceIndex ?: 0
+                    },
+                    totalChapters = snap.chapters.size,
+                )
+                bookRepository.finishReadingSession(bookId, deltaSeconds)
+            }
+        }
     }
 }

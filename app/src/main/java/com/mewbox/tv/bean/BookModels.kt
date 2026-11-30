@@ -46,6 +46,7 @@ data class BookEntity(
     val lastTtsSentenceIndex: Int = 0,
     val progress: Float = 0f,
     val fileSize: Long = 0L,
+    val contentHash: String = "",
     val addedAt: Long = System.currentTimeMillis(),
     val lastReadAt: Long = System.currentTimeMillis(),
 ) {

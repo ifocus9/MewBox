@@ -5,6 +5,7 @@ import android.media.AudioAttributes as AndroidAudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -80,6 +81,8 @@ class ReaderTtsController @Inject constructor(
 
     private var audioFocusRequest: AudioFocusRequest? = null
     private var pausedByFocusLoss = false
+    private var accumulatedTtsMs: Long = 0L
+    private var ttsPlayingSinceElapsedMs: Long? = null
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
@@ -216,6 +219,7 @@ class ReaderTtsController @Inject constructor(
     }
 
     fun pause() {
+        pauseTtsTimer()
         pausedByFocusLoss = false
         sessionSerial++
         sessionJob?.cancel()
@@ -238,6 +242,7 @@ class ReaderTtsController @Inject constructor(
                 _state.value.status == TtsPlaybackStatus.Paused
             ) {
                 player.play()
+                resumeTtsTimer()
                 _state.update { it.copy(status = TtsPlaybackStatus.Playing, errorMessage = null) }
                 return
             }
@@ -272,6 +277,11 @@ class ReaderTtsController @Inject constructor(
     }
 
     fun stop() {
+        pauseTtsTimer()
+        val finishedBookId = currentBook?.id
+        val deltaSeconds = (accumulatedTtsMs / 1000L).coerceAtLeast(0L)
+        accumulatedTtsMs = 0L
+
         sessionSerial++
         sessionJob?.cancel()
         watchdogJob?.cancel()
@@ -284,6 +294,12 @@ class ReaderTtsController @Inject constructor(
         currentBook = null
         sentences = emptyList()
         _state.value = TtsUiState()
+
+        if (!finishedBookId.isNullOrBlank()) {
+            scope.launch {
+                bookRepository.finishReadingSession(finishedBookId, deltaSeconds)
+            }
+        }
     }
 
     /** 在阅读设置页试听当前配置的语音引擎与音色 */
@@ -525,6 +541,9 @@ class ReaderTtsController @Inject constructor(
 
     private fun onSentencePlaying(index: Int) {
         val sentence = sentences.getOrNull(index) ?: return
+        if (currentBook != null) {
+            resumeTtsTimer()
+        }
         _state.update {
             it.copy(
                 status = TtsPlaybackStatus.Playing,
@@ -628,6 +647,18 @@ class ReaderTtsController @Inject constructor(
             @Suppress("DEPRECATION")
             am.abandonAudioFocus(focusChangeListener)
         }
+    }
+
+    private fun resumeTtsTimer() {
+        if (ttsPlayingSinceElapsedMs == null) {
+            ttsPlayingSinceElapsedMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun pauseTtsTimer() {
+        val since = ttsPlayingSinceElapsedMs ?: return
+        accumulatedTtsMs += (SystemClock.elapsedRealtime() - since).coerceAtLeast(0L)
+        ttsPlayingSinceElapsedMs = null
     }
 
     companion object {

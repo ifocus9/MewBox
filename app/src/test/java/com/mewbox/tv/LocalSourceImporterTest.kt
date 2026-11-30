@@ -265,11 +265,16 @@ class LocalSourceImporterTest {
         val clearedConfigIds = mutableListOf<String>()
         private val state = MutableStateFlow<List<History>>(emptyList())
         override fun observeAll(): Flow<List<History>> = state
+        override suspend fun getAll(): List<History> = state.value
+        override fun observeCount(): Flow<Int> = MutableStateFlow(0)
         override fun observeByConfig(configId: String): Flow<List<History>> = state
+        override suspend fun getByConfig(configId: String): List<History> = emptyList()
         override suspend fun get(key: String): History? = null
         override suspend fun find(configId: String, siteKey: String, vodId: String): History? = null
         override suspend fun upsert(history: History) {}
+        override suspend fun upsertAll(histories: List<History>) {}
         override suspend fun delete(key: String) {}
+        override suspend fun deleteByKeys(keys: List<String>) {}
         override suspend fun clearByConfig(configId: String) {
             clearedConfigIds.add(configId)
         }

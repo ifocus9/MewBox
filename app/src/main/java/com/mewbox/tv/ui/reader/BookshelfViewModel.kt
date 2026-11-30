@@ -128,17 +128,24 @@ class BookshelfViewModel @Inject constructor(
         viewModelScope.launch {
             transient.value = true to null
             var successCount = 0
+            var restoredCount = 0
             var lastError: String? = null
             for (uri in uris) {
                 val res = bookRepository.importFromUri(uri)
-                if (res.isSuccess) {
+                val imported = res.getOrNull()
+                if (imported != null) {
                     successCount++
+                    if (imported.restoredFromCloud) restoredCount++
                 } else {
                     lastError = res.exceptionOrNull()?.message
                 }
             }
             val msg = when {
+                successCount == uris.size && restoredCount > 0 ->
+                    "已导入 $successCount 本书籍，已恢复云端阅读进度"
                 successCount == uris.size -> "已导入 $successCount 本书籍"
+                successCount > 0 && restoredCount > 0 ->
+                    "已导入 $successCount 本（含云端进度恢复），部分文件未能解析"
                 successCount > 0 -> "已导入 $successCount 本，部分文件未能解析"
                 else -> lastError ?: "导入失败：仅支持 TXT 与 EPUB 文件"
             }

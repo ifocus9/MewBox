@@ -5,12 +5,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mewbox.tv.api.config.ReaderSettingsRepository
 import com.mewbox.tv.api.config.SettingsRepository
+import com.mewbox.tv.api.sync.WebDavConfigRepository
 import com.mewbox.tv.bean.OpenAiTtsConfig
 import com.mewbox.tv.bean.ReaderSettings
 import com.mewbox.tv.bean.ThemeColor
 import com.mewbox.tv.bean.ThemeMode
 import com.mewbox.tv.bean.TtsEngineType
 import com.mewbox.tv.bean.TtsUiState
+import com.mewbox.tv.domain.archive.ArchiveRepository
 import com.mewbox.tv.reader.tts.ReaderTtsController
 import com.mewbox.tv.reader.tts.SystemTtsEngine
 import com.mewbox.tv.reader.tts.SystemTtsEngineInfo
@@ -34,6 +36,8 @@ data class ReaderSettingsUiState(
     val themeColorArgb: Int = ThemeColor.DEFAULT_ARGB,
     val systemEngines: List<SystemTtsEngineInfo> = emptyList(),
     val ttsCacheSize: String = "0.0 MB",
+    val archiveTotalCount: Int = 0,
+    val webDavEnabled: Boolean = false,
     val message: String? = null,
 )
 
@@ -47,6 +51,8 @@ class ReaderSettingsViewModel @Inject constructor(
     private val readerSettingsRepository: ReaderSettingsRepository,
     private val systemTtsEngine: SystemTtsEngine,
     private val ttsController: ReaderTtsController,
+    archiveRepository: ArchiveRepository,
+    webDavConfigRepository: WebDavConfigRepository,
 ) : ViewModel() {
 
     private val systemEnginesFlow = MutableStateFlow<List<SystemTtsEngineInfo>>(emptyList())
@@ -55,19 +61,28 @@ class ReaderSettingsViewModel @Inject constructor(
 
     val ttsState: StateFlow<TtsUiState> = ttsController.state
 
+    private val archiveAndSyncFlow = combine(
+        archiveRepository.observeTotalArchiveCount(),
+        webDavConfigRepository.configFlow,
+    ) { count, webdav -> count to webdav.enabled }
+
     val uiState: StateFlow<ReaderSettingsUiState> = combine(
         readerSettingsRepository.settingsFlow,
         settingsRepository.themeModeFlow,
         settingsRepository.themeColorArgbFlow,
         systemEnginesFlow,
-        combine(ttsCacheSizeFlow, messageFlow) { cache, msg -> cache to msg },
-    ) { reader, themeMode, themeColor, sysEngines, (cache, msg) ->
+        combine(ttsCacheSizeFlow, messageFlow, archiveAndSyncFlow) { cache, msg, (count, webDavEnabled) ->
+            Triple(cache, msg, count to webDavEnabled)
+        },
+    ) { reader, themeMode, themeColor, sysEngines, (cache, msg, archiveSync) ->
         ReaderSettingsUiState(
             readerSettings = reader,
             themeMode = themeMode,
             themeColorArgb = themeColor,
             systemEngines = sysEngines,
             ttsCacheSize = cache,
+            archiveTotalCount = archiveSync.first,
+            webDavEnabled = archiveSync.second,
             message = msg,
         )
     }.stateIn(

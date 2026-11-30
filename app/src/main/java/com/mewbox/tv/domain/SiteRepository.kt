@@ -3,16 +3,23 @@ package com.mewbox.tv.domain
 import android.content.Context
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.config.VodConfig
+import com.mewbox.tv.api.sync.WebDavConfigRepository
+import com.mewbox.tv.bean.Config
 import com.mewbox.tv.bean.History
+import com.mewbox.tv.bean.HistoryRebinder
 import com.mewbox.tv.bean.Result
 import com.mewbox.tv.bean.Site
+import com.mewbox.tv.bean.SyncKeys
+import com.mewbox.tv.bean.SyncTombstoneEntity
 import com.mewbox.tv.bean.TrackPreference
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.catvod.SpiderRouter
 import com.mewbox.tv.db.ConfigDao
 import com.mewbox.tv.db.HistoryDao
 import com.mewbox.tv.db.SiteDao
+import com.mewbox.tv.db.SyncTombstoneDao
 import com.mewbox.tv.db.TrackDao
+import com.mewbox.tv.domain.sync.SyncCoordinator
 import com.mewbox.tv.ui.web.WebActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -49,7 +56,34 @@ class SiteRepository @Inject constructor(
     private val router: SpiderRouter,
     private val webHomeInlineStore: WebHomeInlineStore,
     @ApplicationContext private val context: Context,
+    private val syncTombstoneDao: SyncTombstoneDao?,
+    private val webDavConfigRepository: WebDavConfigRepository?,
+    private val syncCoordinator: SyncCoordinator?,
 ) {
+    constructor(
+        siteDao: SiteDao,
+        configDao: ConfigDao,
+        historyDao: HistoryDao,
+        trackDao: TrackDao,
+        settingsRepository: SettingsRepository,
+        vodConfig: VodConfig,
+        router: SpiderRouter,
+        webHomeInlineStore: WebHomeInlineStore,
+        context: Context,
+    ) : this(
+        siteDao = siteDao,
+        configDao = configDao,
+        historyDao = historyDao,
+        trackDao = trackDao,
+        settingsRepository = settingsRepository,
+        vodConfig = vodConfig,
+        router = router,
+        webHomeInlineStore = webHomeInlineStore,
+        context = context,
+        syncTombstoneDao = null,
+        webDavConfigRepository = null,
+        syncCoordinator = null,
+    )
     companion object {
         const val PUSH_KEY = VodConfig.PUSH_KEY
         internal const val DETAIL_EMPTY_RETRY_MAX_ELAPSED_MS = 3_000L
@@ -386,19 +420,50 @@ class SiteRepository @Inject constructor(
             configName = finalConfigName,
         )
         historyDao.upsert(toSave)
+        webDavConfigRepository?.markBackupDirty()
     }
 
     suspend fun deleteHistory(key: String) = withContext(Dispatchers.IO) {
+        val existing = historyDao.get(key)
         historyDao.delete(key)
         trackDao.deleteByKey(key)
+        if (existing != null) {
+            syncTombstoneDao?.upsert(
+                SyncTombstoneEntity(
+                    entityType = SyncTombstoneEntity.TYPE_HISTORY,
+                    syncKey = SyncKeys.historySyncKey(existing.configUrl, existing.siteKey, existing.vodId),
+                    deletedAt = System.currentTimeMillis(),
+                ),
+            )
+            webDavConfigRepository?.markBackupDirty()
+            syncCoordinator?.scheduleDebouncedSync(includeBackup = true)
+        }
     }
 
     suspend fun clearHistories(configId: String? = null) = withContext(Dispatchers.IO) {
+        val targets = if (configId.isNullOrBlank()) {
+            historyDao.getAll()
+        } else {
+            historyDao.getByConfig(configId)
+        }
         if (configId.isNullOrBlank()) {
             historyDao.clear()
             trackDao.clear()
         } else {
             historyDao.clearWithTracksByConfig(configId)
+        }
+        if (targets.isNotEmpty()) {
+            val nowMs = System.currentTimeMillis()
+            val tombstones = targets.map { h ->
+                SyncTombstoneEntity(
+                    entityType = SyncTombstoneEntity.TYPE_HISTORY,
+                    syncKey = SyncKeys.historySyncKey(h.configUrl, h.siteKey, h.vodId),
+                    deletedAt = nowMs,
+                )
+            }
+            syncTombstoneDao?.upsertAll(tombstones)
+            webDavConfigRepository?.markBackupDirty()
+            syncCoordinator?.scheduleDebouncedSync(includeBackup = true)
         }
     }
 
@@ -409,13 +474,30 @@ class SiteRepository @Inject constructor(
     suspend fun saveTrackPreference(preference: TrackPreference) = withContext(Dispatchers.IO) {
         if (preference.key.isNotBlank()) {
             trackDao.upsert(preference)
+            webDavConfigRepository?.markBackupDirty()
+            syncCoordinator?.scheduleDebouncedSync(includeBackup = true)
         }
     }
 
     suspend fun removeTrackPreference(historyKey: String, type: Int) = withContext(Dispatchers.IO) {
         if (historyKey.isNotBlank()) {
             trackDao.delete(historyKey, type)
+            webDavConfigRepository?.markBackupDirty()
+            syncCoordinator?.scheduleDebouncedSync(includeBackup = true)
         }
+    }
+
+    suspend fun rebindHistoriesForConfig(config: Config) = withContext(Dispatchers.IO) {
+        val plan = HistoryRebinder.planForConfig(
+            config = config,
+            allHistories = historyDao.getAll(),
+            allTracks = trackDao.getAll(),
+        )
+        if (plan.isEmpty) return@withContext
+        if (plan.deleteTrackKeys.isNotEmpty()) trackDao.deleteByKeys(plan.deleteTrackKeys)
+        if (plan.deleteHistoryKeys.isNotEmpty()) historyDao.deleteByKeys(plan.deleteHistoryKeys)
+        if (plan.upsertHistories.isNotEmpty()) historyDao.upsertAll(plan.upsertHistories)
+        if (plan.upsertTracks.isNotEmpty()) trackDao.upsertAll(plan.upsertTracks)
     }
 
     suspend fun copyHistoryAndPreferences(

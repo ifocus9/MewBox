@@ -79,6 +79,8 @@ import kotlin.math.roundToInt
 fun ReaderSettingsScreen(
     onBack: () -> Unit,
     onSwitchToVideoMode: () -> Unit,
+    onNavigateToArchive: () -> Unit = {},
+    onNavigateToWebDav: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: ReaderSettingsViewModel = hiltViewModel(),
 ) {
@@ -315,6 +317,24 @@ fun ReaderSettingsScreen(
                     ThemeColorRow(
                         selectedArgb = state.themeColorArgb,
                         onClick = { showThemeColorPicker = true },
+                    )
+                }
+            }
+
+            // 档案与云同步
+            Column {
+                SettingSectionLabel("记录与同步")
+                SettingCard {
+                    SettingRow(
+                        title = "观影与阅读记录",
+                        value = if (state.archiveTotalCount > 0) "${state.archiveTotalCount} 条" else "",
+                        onClick = onNavigateToArchive,
+                    )
+                    SettingDivider()
+                    SettingRow(
+                        title = "WebDAV 云同步",
+                        value = if (state.webDavEnabled) "已开启" else "未开启",
+                        onClick = onNavigateToWebDav,
                     )
                 }
             }

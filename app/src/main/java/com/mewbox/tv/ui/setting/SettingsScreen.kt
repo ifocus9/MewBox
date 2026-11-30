@@ -67,6 +67,8 @@ fun SettingsScreen(
     /** 切换/新增订阅后立刻跳回首页：Node.js 加载 loading 由全局浮层展示在首页上 */
     onSwitchToHome: () -> Unit = {},
     onNavigateToTmdb: () -> Unit = {},
+    onNavigateToArchive: () -> Unit = {},
+    onNavigateToWebDav: () -> Unit = {},
     onSwitchToReaderMode: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
@@ -243,6 +245,18 @@ fun SettingsScreen(
                         title = "豆瓣想看",
                         value = state.doubanUid.ifBlank { "未设置" },
                         onClick = { showDoubanDialog = true },
+                    )
+                    SettingDivider()
+                    SettingRow(
+                        title = "观影与阅读记录",
+                        value = if (state.archiveTotalCount > 0) "${state.archiveTotalCount} 条" else "",
+                        onClick = onNavigateToArchive,
+                    )
+                    SettingDivider()
+                    SettingRow(
+                        title = "WebDAV 云同步",
+                        value = if (state.webDavEnabled) "已开启" else "未开启",
+                        onClick = onNavigateToWebDav,
                     )
                 }
             }
