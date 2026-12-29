@@ -34,9 +34,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.roundToInt
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -45,8 +48,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import com.mewbox.tv.bean.DlnaDevice
 import com.mewbox.tv.bean.PlayUrl
 import com.mewbox.tv.bean.Vod
+import com.mewbox.tv.domain.dlna.DlnaCastState
 import com.mewbox.tv.player.PlaybackState
 import com.mewbox.tv.player.PlayerState
 import com.mewbox.tv.player.PlayerTrack
@@ -83,6 +88,7 @@ private enum class PlayerSheet {
     QUALITY,
     TRACKS,
     MORE,
+    CAST,
 }
 
 private fun readSystemBrightness(context: Context): Float = try {
@@ -141,11 +147,24 @@ fun VideoPlayerViewport(
     onSelectTrack: (PlayerTrack) -> Unit = { players.selectTrack(it) },
     onDisableTrack: (Int) -> Unit = { players.setTrackTypeDisabled(it, true) },
     onResetToDefault: (Int) -> Unit = { players.resetTrackTypeToDefault(it) },
+    onPlayerBoundsChanged: (android.graphics.Rect) -> Unit = {},
+    castState: DlnaCastState? = null,
+    onStartCastScan: () -> Unit = {},
+    onStopCastScan: () -> Unit = {},
+    onSelectCastDevice: (DlnaDevice) -> Unit = {},
+    onCastTogglePlayPause: () -> Unit = {},
+    onCastSeekTo: (Long) -> Unit = {},
+    onCastSeekBy: (Long) -> Unit = {},
+    onStopCast: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
+    val pipState = LocalPipState.current
+    val isInPipMode = pipState.isInPipMode
+    val currentOnPlayerBoundsChanged by rememberUpdatedState(onPlayerBoundsChanged)
+    var lastReportedBounds by remember { mutableStateOf<android.graphics.Rect?>(null) }
 
     var showControls by remember { mutableStateOf(false) }
     var isLocked by remember { mutableStateOf(false) }
@@ -265,10 +284,29 @@ fun VideoPlayerViewport(
         showControls = false
     }
 
-    val shouldKeepScreenOn = playerState.isPlaying ||
+    val isCasting = castState?.isCasting == true
+
+    val shouldKeepScreenOn = !isInPipMode && !isCasting && (
+        playerState.isPlaying ||
         playerState.playbackState == PlaybackState.BUFFERING ||
         isResolvingPlay ||
         isAutoSearching
+    )
+
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            showControls = false
+            activeSheet = PlayerSheet.NONE
+            isSeekingByGesture = false
+            isBrightnessAdjusting = false
+            isVolumeAdjusting = false
+            if (isBoostPlaying) {
+                isBoostPlaying = false
+                players.setPlaybackSpeed(speedBeforeBoost)
+            }
+            resetWindowBrightness(activity)
+        }
+    }
 
     DisposableEffect(shouldKeepScreenOn) {
         val window = activity?.window
@@ -328,15 +366,16 @@ fun VideoPlayerViewport(
                 }
             },
             update = { pv ->
-                pv.scaleX = zoomScale
-                pv.scaleY = zoomScale
+                val effectiveZoom = if (isInPipMode) DEFAULT_ZOOM_SCALE else zoomScale
+                pv.scaleX = effectiveZoom
+                pv.scaleY = effectiveZoom
                 pv.resizeMode = playerState.resizeMode
                 pv.keepScreenOn = shouldKeepScreenOn
                 pv.subtitleView?.let { subView ->
                     val h = subView.height.toFloat()
                     subView.pivotX = subView.width / 2f
                     subView.pivotY = h / 2f
-                    val inverseScale = 1f / zoomScale
+                    val inverseScale = 1f / effectiveZoom
                     subView.scaleX = inverseScale
                     subView.scaleY = inverseScale
 
@@ -344,9 +383,9 @@ fun VideoPlayerViewport(
                     val windowH = pv.height.toFloat()
                     val textBottom = (windowH - h) / 2f + SUBTITLE_TEXT_BOTTOM_FRACTION * h
                     val maxShift = (windowH - safePx - textBottom).coerceAtLeast(0f)
-                    val desiredShift = ((zoomScale - 1f) * 0.5f * h).coerceAtLeast(0f)
-                    subView.translationY = minOf(desiredShift, maxShift) / zoomScale
-                    if (isLandscape) {
+                    val desiredShift = ((effectiveZoom - 1f) * 0.5f * h).coerceAtLeast(0f)
+                    subView.translationY = minOf(desiredShift, maxShift) / effectiveZoom
+                    if (isInPipMode || isLandscape) {
                         subView.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION)
                     } else {
                         subView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -356,8 +395,27 @@ fun VideoPlayerViewport(
             onRelease = { pv ->
                 pv.player = null
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coordinates ->
+                    val bounds = coordinates.boundsInWindow()
+                    val rect = android.graphics.Rect(
+                        bounds.left.roundToInt(),
+                        bounds.top.roundToInt(),
+                        bounds.right.roundToInt(),
+                        bounds.bottom.roundToInt(),
+                    )
+                    if (!rect.isEmpty && rect != lastReportedBounds) {
+                        lastReportedBounds = rect
+                        currentOnPlayerBoundsChanged(rect)
+                    }
+                },
         )
+
+        // 画中画小窗模式下仅展示纯净视频画面与自适应字幕，隐藏全部手势与控制浮层
+        if (isInPipMode) {
+            return@BoxWithConstraints
+        }
 
         // 2. 独立手势捕获层
         Box(
@@ -474,8 +532,9 @@ fun VideoPlayerViewport(
                 },
         )
 
-        val isLoading = isResolvingPlay || isAutoSearching || playerState.playbackState == PlaybackState.BUFFERING
-        val isError = playerState.playbackState == PlaybackState.ERROR
+        val isLoading = isResolvingPlay || isAutoSearching ||
+            (!isCasting && playerState.playbackState == PlaybackState.BUFFERING)
+        val isError = !isCasting && playerState.playbackState == PlaybackState.ERROR
 
         // 3. 加载 / 缓冲提示
         if (isLoading) {
@@ -577,105 +636,154 @@ fun VideoPlayerViewport(
             },
         )
 
-        // 10. 主交互控制层
-        PlayerControlsOverlay(
-            visible = showControls,
-            showNetworkSpeed = !isLoading && playerState.playbackState == PlaybackState.READY,
-            vod = vod,
-            playerState = playerState,
-            isLandscape = isLandscape,
-            currentEpisodeName = currentEpisodeName,
-            hasPrevEpisode = hasPrevEpisode,
-            hasNextEpisode = hasNextEpisode,
-            hasMultiQuality = hasMultiQuality,
-            currentQualityName = currentQualityName,
-            opening = opening,
-            ending = ending,
-            externalSeekPosition = if (isSeekingByGesture) gestureSeekTargetMs else pendingGestureSeekTarget,
-            onBack = onBack,
-            onPlayPauseToggle = onPlayPauseToggle,
-            onSeekTo = onSeekTo,
-            onSeekBy = { players.seekBy(it) },
-            onPlayPrevious = onPlayPrevious,
-            onPlayNext = onPlayNext,
-            onLockScreen = {
-                isLocked = true
-                showControls = true
-                controlsInteractionTick++
-            },
-            onOpenSpeedDrawer = { openSheet(PlayerSheet.SPEED) },
-            onOpenQualityDrawer = { openSheet(PlayerSheet.QUALITY) },
-            onOpenTrackDrawer = { openSheet(PlayerSheet.TRACKS) },
-            onOpenEpisodeDrawer = {
-                showControls = false
-                activeSheet = PlayerSheet.NONE
-                onOpenEpisodeDrawer()
-            },
-            onOpenMoreDrawer = { openSheet(PlayerSheet.MORE) },
-            onProgressDraggingChanged = { dragging ->
-                isProgressBarDragging = dragging
-                if (!dragging) {
+        // 10. 投屏中接管全屏遥控浮层，否则渲染常规主交互控制层
+        val activeCastState = castState
+        if (activeCastState != null && activeCastState.isCasting) {
+            PlayerCastingOverlay(
+                castState = activeCastState,
+                vodName = vod.vodName,
+                currentEpisodeName = currentEpisodeName,
+                showEpisodeEntry = showEpisodeControls || hasMultiFlags,
+                fallbackDurationMs = playerState.duration,
+                onBack = onBack,
+                onTogglePlayPause = onCastTogglePlayPause,
+                onSeekTo = onCastSeekTo,
+                onSeekBy = onCastSeekBy,
+                onOpenEpisodeDrawer = {
+                    showControls = false
+                    activeSheet = PlayerSheet.NONE
+                    onOpenEpisodeDrawer()
+                },
+                onSwitchDevice = { openSheet(PlayerSheet.CAST) },
+                onStopCast = onStopCast,
+            )
+        } else {
+            PlayerControlsOverlay(
+                visible = showControls,
+                showNetworkSpeed = !isLoading && playerState.playbackState == PlaybackState.READY,
+                vod = vod,
+                playerState = playerState,
+                isLandscape = isLandscape,
+                currentEpisodeName = currentEpisodeName,
+                hasPrevEpisode = hasPrevEpisode,
+                hasNextEpisode = hasNextEpisode,
+                hasMultiQuality = hasMultiQuality,
+                currentQualityName = currentQualityName,
+                opening = opening,
+                ending = ending,
+                externalSeekPosition = if (isSeekingByGesture) gestureSeekTargetMs else pendingGestureSeekTarget,
+                onBack = onBack,
+                onPlayPauseToggle = onPlayPauseToggle,
+                onSeekTo = onSeekTo,
+                onSeekBy = { players.seekBy(it) },
+                onPlayPrevious = onPlayPrevious,
+                onPlayNext = onPlayNext,
+                onLockScreen = {
+                    isLocked = true
+                    showControls = true
                     controlsInteractionTick++
-                }
-            },
-            onInteraction = { controlsInteractionTick++ },
-        )
+                },
+                onOpenSpeedDrawer = { openSheet(PlayerSheet.SPEED) },
+                onOpenQualityDrawer = { openSheet(PlayerSheet.QUALITY) },
+                onOpenTrackDrawer = { openSheet(PlayerSheet.TRACKS) },
+                onOpenEpisodeDrawer = {
+                    showControls = false
+                    activeSheet = PlayerSheet.NONE
+                    onOpenEpisodeDrawer()
+                },
+                onOpenMoreDrawer = { openSheet(PlayerSheet.MORE) },
+                onProgressDraggingChanged = { dragging ->
+                    isProgressBarDragging = dragging
+                    if (!dragging) {
+                        controlsInteractionTick++
+                    }
+                },
+                onInteraction = { controlsInteractionTick++ },
+                showCastButton = castState != null,
+                isCasting = isCasting,
+                onOpenCastDrawer = { openSheet(PlayerSheet.CAST) },
+                showPipButton = pipState.isPipSupported,
+                onEnterPip = {
+                    showControls = false
+                    activeSheet = PlayerSheet.NONE
+                    pipState.requestEnterPip()
+                },
+            )
+        }
     }
 
-    // 自适应悬浮抽屉 / 底部 Sheet（退出动画期间通过 lastActiveSheet 保活内容）
-    val renderedSheet = if (activeSheet != PlayerSheet.NONE) activeSheet else lastActiveSheet
-    PlayerAdaptiveSheetHost(
-        visible = activeSheet != PlayerSheet.NONE,
-        isLandscape = viewportIsLandscape,
-    ) {
-        when (renderedSheet) {
-            PlayerSheet.SPEED -> {
-                SpeedSelectionDrawer(
-                    currentSpeed = playerState.speed,
-                    isLandscape = viewportIsLandscape,
-                    onSelectSpeed = { players.setPlaybackSpeed(it) },
-                    onDismiss = { activeSheet = PlayerSheet.NONE },
-                )
-            }
-            PlayerSheet.QUALITY -> {
-                QualitySelectionDialog(
-                    playUrls = playUrls,
-                    selectedPlayUrl = selectedPlayUrl,
-                    isLandscape = viewportIsLandscape,
-                    onSelectPlayUrl = onSelectPlayUrl,
-                    onDismiss = { activeSheet = PlayerSheet.NONE },
-                )
-            }
-            PlayerSheet.TRACKS -> {
-                UnifiedTrackDrawer(
-                    subtitleTracks = playerState.subtitleTracks,
-                    audioTracks = playerState.audioTracks,
-                    videoTracks = playerState.videoTracks,
-                    isSubtitleDisabled = playerState.isSubtitleDisabled,
-                    isLandscape = viewportIsLandscape,
-                    onSelectTrack = onSelectTrack,
-                    onDisableSubtitle = { onDisableTrack(androidx.media3.common.C.TRACK_TYPE_TEXT) },
-                    onResetToDefault = onResetToDefault,
-                    onDismiss = { activeSheet = PlayerSheet.NONE },
-                )
-            }
-            PlayerSheet.MORE, PlayerSheet.NONE -> {
-                PlayerMoreDrawer(
-                    vodName = vod.vodName,
-                    currentEpisodeName = currentEpisodeName,
-                    playerState = playerState,
-                    opening = opening,
-                    ending = ending,
-                    isLandscape = viewportIsLandscape,
-                    onRefreshPlayback = onRefreshPlayback,
-                    onOpenTracksDrawer = { openSheet(PlayerSheet.TRACKS) },
-                    onSelectResizeMode = { players.setResizeMode(it) },
-                    onSetOpening = onSetOpening,
-                    onResetOpening = onResetOpening,
-                    onSetEnding = onSetEnding,
-                    onResetEnding = onResetEnding,
-                    onDismiss = { activeSheet = PlayerSheet.NONE },
-                )
+    if (!isInPipMode) {
+        // 自适应悬浮抽屉 / 底部 Sheet（退出动画期间通过 lastActiveSheet 保活内容）
+        val renderedSheet = if (activeSheet != PlayerSheet.NONE) activeSheet else lastActiveSheet
+        PlayerAdaptiveSheetHost(
+            visible = activeSheet != PlayerSheet.NONE,
+            isLandscape = viewportIsLandscape,
+        ) {
+            when (renderedSheet) {
+                PlayerSheet.SPEED -> {
+                    SpeedSelectionDrawer(
+                        currentSpeed = playerState.speed,
+                        isLandscape = viewportIsLandscape,
+                        onSelectSpeed = { players.setPlaybackSpeed(it) },
+                        onDismiss = { activeSheet = PlayerSheet.NONE },
+                    )
+                }
+                PlayerSheet.QUALITY -> {
+                    QualitySelectionDialog(
+                        playUrls = playUrls,
+                        selectedPlayUrl = selectedPlayUrl,
+                        isLandscape = viewportIsLandscape,
+                        onSelectPlayUrl = onSelectPlayUrl,
+                        onDismiss = { activeSheet = PlayerSheet.NONE },
+                    )
+                }
+                PlayerSheet.TRACKS -> {
+                    UnifiedTrackDrawer(
+                        subtitleTracks = playerState.subtitleTracks,
+                        audioTracks = playerState.audioTracks,
+                        videoTracks = playerState.videoTracks,
+                        isSubtitleDisabled = playerState.isSubtitleDisabled,
+                        isLandscape = viewportIsLandscape,
+                        onSelectTrack = onSelectTrack,
+                        onDisableSubtitle = { onDisableTrack(androidx.media3.common.C.TRACK_TYPE_TEXT) },
+                        onResetToDefault = onResetToDefault,
+                        onDismiss = { activeSheet = PlayerSheet.NONE },
+                    )
+                }
+                PlayerSheet.CAST -> {
+                    if (castState != null) {
+                        PlayerCastDrawer(
+                            castState = castState,
+                            isLandscape = viewportIsLandscape,
+                            onStartScan = onStartCastScan,
+                            onStopScan = onStopCastScan,
+                            onSelectDevice = { device ->
+                                onSelectCastDevice(device)
+                                activeSheet = PlayerSheet.NONE
+                            },
+                            onStopCast = onStopCast,
+                            onDismiss = { activeSheet = PlayerSheet.NONE },
+                        )
+                    }
+                }
+                PlayerSheet.MORE, PlayerSheet.NONE -> {
+                    PlayerMoreDrawer(
+                        vodName = vod.vodName,
+                        currentEpisodeName = currentEpisodeName,
+                        playerState = playerState,
+                        opening = opening,
+                        ending = ending,
+                        isLandscape = viewportIsLandscape,
+                        onRefreshPlayback = onRefreshPlayback,
+                        onOpenTracksDrawer = { openSheet(PlayerSheet.TRACKS) },
+                        onSelectResizeMode = { players.setResizeMode(it) },
+                        onSetOpening = onSetOpening,
+                        onResetOpening = onResetOpening,
+                        onSetEnding = onSetEnding,
+                        onResetEnding = onResetEnding,
+                        onDismiss = { activeSheet = PlayerSheet.NONE },
+                    )
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.mewbox.tv.ui.detail
 
 import com.mewbox.tv.api.tmdb.TmdbClient
+import com.mewbox.tv.api.tmdb.bean.TmdbDetail
 import com.mewbox.tv.api.tmdb.bean.TmdbMedia
 import com.mewbox.tv.domain.archive.ArchiveRepository
 import com.mewbox.tv.util.TmdbEpisodeMatcher
@@ -24,6 +25,7 @@ internal class DetailTmdbBridge(
 ) {
     private var tmdbJob: Job? = null
     private var tmdbSeasonJob: Job? = null
+    private var tmdbCandidateJob: Job? = null
     private var tmdbSeasonDetailId: Int? = null
     private var inFlightSeasons: Set<Int> = emptySet()
     private var tmdbRunningName: String? = null
@@ -40,6 +42,8 @@ internal class DetailTmdbBridge(
     fun cancelAll() {
         tmdbJob?.cancel()
         tmdbJob = null
+        tmdbCandidateJob?.cancel()
+        tmdbCandidateJob = null
         tmdbRunningName = null
         resetSeasonState()
     }
@@ -56,7 +60,7 @@ internal class DetailTmdbBridge(
         tmdbJob?.cancel()
         resetSeasonState()
         tmdbRunningName = cleaned
-        uiState.update { it.copy(tmdbEpisodesBySeason = emptyMap()) }
+        uiState.update { it.copy(tmdbEpisodesBySeason = emptyMap(), tmdbSeasonOverride = null) }
         tmdbJob = tmdbCoordinator.loadTmdbInfo(
             scope = scope,
             vodName = name,
@@ -64,12 +68,13 @@ internal class DetailTmdbBridge(
                 uiState.update { it.copy(quickPoster = poster, quickBackdrop = backdrop) }
                 onPosterUpdated()
             },
-            onLoaded = { detail, imageBase ->
+            onLoaded = { detail, imageBase, overrideSeason ->
                 uiState.update {
                     it.copy(
                         tmdbDetail = detail,
                         tmdbImageBase = imageBase,
-                        quickPoster = TmdbClient.imageUrl(imageBase, detail.posterPath, "w780").ifEmpty { null },
+                        tmdbSeasonOverride = overrideSeason,
+                        quickPoster = TmdbClient.imageUrl(imageBase, detail.effectivePosterPath(overrideSeason), "w780").ifEmpty { null },
                         quickBackdrop = TmdbClient.imageUrl(imageBase, detail.backdropPath, "w1280").ifEmpty { null },
                     )
                 }
@@ -107,6 +112,7 @@ internal class DetailTmdbBridge(
             vodName = vodName,
             flagName = flag.flag,
             episodes = flag.episodes,
+            overrideSeason = state.tmdbSeasonOverride,
         )
         val loadedSeasons = uiState.value.tmdbEpisodesBySeason.keys
         val missingSeasons = requiredSeasons.filter { it !in loadedSeasons }
@@ -150,6 +156,8 @@ internal class DetailTmdbBridge(
     }
 
     fun openTmdbMatchDialog() {
+        tmdbCandidateJob?.cancel()
+        tmdbCandidateJob = null
         val vodName = uiState.value.vod?.vodName.orEmpty()
         val currentTitle = uiState.value.tmdbDetail?.displayTitle
         tmdbCoordinator.openTmdbMatchDialog(
@@ -163,6 +171,8 @@ internal class DetailTmdbBridge(
                         tmdbSearchKeyword = initialKeyword,
                         tmdbSearchResults = emptyList(),
                         tmdbSearchError = null,
+                        tmdbSeasonPickDetail = null,
+                        isLoadingTmdbSeasonOptions = false,
                         isTmdbConfigured = isConfigured,
                         tmdbImageBase = imageBase,
                     )
@@ -175,15 +185,21 @@ internal class DetailTmdbBridge(
     }
 
     fun closeTmdbMatchDialog() {
+        tmdbCandidateJob?.cancel()
+        tmdbCandidateJob = null
         uiState.update {
             it.copy(
                 showTmdbMatchDialog = false,
                 isSearchingTmdb = false,
+                tmdbSeasonPickDetail = null,
+                isLoadingTmdbSeasonOptions = false,
             )
         }
     }
 
     fun searchTmdb(query: String) {
+        tmdbCandidateJob?.cancel()
+        tmdbCandidateJob = null
         tmdbCoordinator.searchTmdb(
             scope = scope,
             query = query,
@@ -193,6 +209,8 @@ internal class DetailTmdbBridge(
                         isSearchingTmdb = true,
                         tmdbSearchKeyword = trimmed,
                         tmdbSearchError = null,
+                        tmdbSeasonPickDetail = null,
+                        isLoadingTmdbSeasonOptions = false,
                         isTmdbConfigured = true,
                     )
                 }
@@ -218,35 +236,104 @@ internal class DetailTmdbBridge(
         )
     }
 
-    fun applyTmdbMatch(media: TmdbMedia) {
-        val vodName = uiState.value.vod?.vodName.orEmpty()
-        tmdbCoordinator.applyTmdbMatch(
+    fun selectTmdbCandidate(media: TmdbMedia) {
+        tmdbCandidateJob?.cancel()
+        tmdbCandidateJob = tmdbCoordinator.fetchMatchDetail(
             scope = scope,
             media = media,
-            vodName = vodName,
             onStart = {
-                uiState.update { it.copy(isSearchingTmdb = true) }
-            },
-            onSuccess = { detail, imageBase ->
-                resetSeasonState()
                 uiState.update {
                     it.copy(
-                        tmdbDetail = detail,
+                        isLoadingTmdbSeasonOptions = true,
+                        tmdbSeasonPickDetail = null,
+                    )
+                }
+            },
+            onSuccess = { detail, imageBase ->
+                uiState.update { it.copy(tmdbImageBase = imageBase) }
+                if (detail.selectableSeasons().size > 1) {
+                    uiState.update {
+                        it.copy(
+                            isLoadingTmdbSeasonOptions = false,
+                            tmdbSeasonPickDetail = detail,
+                        )
+                    }
+                } else {
+                    confirmTmdbSeason(detail, null)
+                }
+            },
+            onError = { errorMsg ->
+                uiState.update {
+                    it.copy(
+                        isLoadingTmdbSeasonOptions = false,
+                        toastMessage = errorMsg,
+                    )
+                }
+            },
+        )
+    }
+
+    fun openCurrentTmdbSeasonPicker() {
+        val currentDetail = uiState.value.tmdbDetail ?: return
+        if (currentDetail.selectableSeasons().size <= 1) return
+        tmdbCandidateJob?.cancel()
+        tmdbCandidateJob = null
+        uiState.update {
+            it.copy(
+                isLoadingTmdbSeasonOptions = false,
+                tmdbSeasonPickDetail = currentDetail,
+            )
+        }
+    }
+
+    fun backToTmdbSearch() {
+        tmdbCandidateJob?.cancel()
+        tmdbCandidateJob = null
+        uiState.update {
+            it.copy(
+                isLoadingTmdbSeasonOptions = false,
+                tmdbSeasonPickDetail = null,
+            )
+        }
+    }
+
+    fun confirmTmdbSeason(detail: TmdbDetail, overrideSeason: Int?) {
+        val vodName = uiState.value.vod?.vodName.orEmpty()
+        tmdbCandidateJob?.cancel()
+        tmdbCandidateJob = tmdbCoordinator.saveManualTmdbMatch(
+            scope = scope,
+            detail = detail,
+            overrideSeason = overrideSeason,
+            vodName = vodName,
+            onSuccess = { savedDetail, imageBase, savedSeason ->
+                resetSeasonState()
+                val toastText = if (savedSeason != null) {
+                    val seasonLabel = savedDetail.seasonByNumber(savedSeason)?.shortLabel ?: "第 $savedSeason 季"
+                    "已修正匹配为《${savedDetail.displayTitle}》· $seasonLabel"
+                } else {
+                    "已修正匹配为《${savedDetail.displayTitle}》"
+                }
+                uiState.update {
+                    it.copy(
+                        tmdbDetail = savedDetail,
                         tmdbImageBase = imageBase,
+                        tmdbSeasonOverride = savedSeason,
                         tmdbEpisodesBySeason = emptyMap(),
-                        quickPoster = TmdbClient.imageUrl(imageBase, detail.posterPath, "w780").ifEmpty { null },
-                        quickBackdrop = TmdbClient.imageUrl(imageBase, detail.backdropPath, "w1280").ifEmpty { null },
+                        quickPoster = TmdbClient.imageUrl(imageBase, savedDetail.effectivePosterPath(savedSeason), "w780").ifEmpty { null },
+                        quickBackdrop = TmdbClient.imageUrl(imageBase, savedDetail.backdropPath, "w1280").ifEmpty { null },
                         showTmdbMatchDialog = false,
+                        tmdbSeasonPickDetail = null,
                         isSearchingTmdb = false,
-                        toastMessage = "已修正匹配为《${detail.displayTitle}》",
+                        isLoadingTmdbSeasonOptions = false,
+                        toastMessage = toastText,
                     )
                 }
                 onPosterUpdated()
                 refreshTmdbSeasonEpisodesIfNeeded()
-                playbackTracker.updateTmdbInfo(detail, imageBase)
+                playbackTracker.updateTmdbInfo(savedDetail, imageBase)
                 if (vodName.isNotBlank()) {
                     scope.launch {
-                        archiveRepository.upgradeTitleToTmdbIfExists(vodName, detail, imageBase)
+                        archiveRepository.upgradeTitleToTmdbIfExists(vodName, savedDetail, imageBase)
                     }
                 }
             },
@@ -254,6 +341,7 @@ internal class DetailTmdbBridge(
                 uiState.update {
                     it.copy(
                         isSearchingTmdb = false,
+                        isLoadingTmdbSeasonOptions = false,
                         toastMessage = errorMsg,
                     )
                 }

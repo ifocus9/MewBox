@@ -396,11 +396,18 @@ internal fun detailPosterUrls(
     tmdbImageBase: String,
     quickBackdrop: String? = null,
     quickPoster: String? = null,
+    overrideSeason: Int? = null,
 ): List<String> {
     val base = tmdbImageBase.trimEnd('/').ifEmpty { "https://image.tmdb.org/t/p" }
     val list = mutableListOf<String>()
 
     if (tmdbDetail != null) {
+        if (overrideSeason != null) {
+            tmdbDetail.seasonByNumber(overrideSeason)?.posterPath?.takeIf { it.isNotBlank() }?.let {
+                list.add("$base/w780$it")
+            }
+        }
+
         // loaded 状态：横屏 Hero 以 backdrops 为主（按无字优先+评分降序最多取 4 张），再补少量 posters（最多取 2 张）
         tmdbDetail.images?.backdrops.orEmpty()
             .filter { !it.filePath.isNullOrEmpty() }

@@ -90,6 +90,12 @@ object TmdbEpisodeMatcher {
         "(?i)(?:^|[^A-Za-z0-9])(?:EP\\s*|E)0*(\\d{1,4})(?:[vV]\\d+)?(?=$|[^A-Za-z0-9])"
     )
     private val EXPLICIT_NUM_ZH_EP_REGEX = Regex("(?<![0-9])0*(\\d{1,4})$RANGE_TAIL\\s*[集话話期回幕]")
+    private val SPECIAL_EN_EP_REGEX = Regex(
+        "(?i)(?:^|[^A-Za-z0-9])(?:SP|OVA|OAD)\\s*0*(\\d{1,4})(?:[vV]\\d+)?(?=$|[^A-Za-z0-9])"
+    )
+    private val SPECIAL_ZH_EP_REGEX = Regex(
+        "(?:特别篇|特別篇|番外|特辑|特輯|纯享版?|花絮)\\s*(?:第)?\\s*0*(\\d{1,4})(?:\\s*[集话話期回幕])?"
+    )
 
     private val PURE_NUMBER_REGEX = Regex("^\\s*0*(\\d{1,4})(?:[vV]\\d+)?\\s*$")
     private val BRACKET_NUMBER_REGEX = Regex("[\\[【]\\s*0*(\\d{1,4})(?:[vV]\\d+)?\\s*[\\]】]")
@@ -139,9 +145,10 @@ object TmdbEpisodeMatcher {
         episodes: List<Episode>,
         defaultSeason: Int = 1,
         vodName: String = "",
+        includeSpecials: Boolean = false,
     ): List<EpisodeRef?> {
         if (episodes.isEmpty()) return emptyList()
-        val safeDefaultSeason = defaultSeason.coerceIn(1, MAX_REASONABLE_SEASON)
+        val safeDefaultSeason = defaultSeason.coerceIn(0, MAX_REASONABLE_SEASON)
 
         val rawStripped = Array(episodes.size) { index ->
             stripVodTitlePrefix(episodes[index].name, vodName)
@@ -151,12 +158,16 @@ object TmdbEpisodeMatcher {
         } else 0
 
         val extras = BooleanArray(episodes.size) { index ->
-            val effective = if (listCommonPrefixLen in 1 until rawStripped[index].length) {
-                rawStripped[index].substring(listCommonPrefixLen).trimStart(' ', '.', '_', '-', '·', '|', '/', ':', '：')
+            if (includeSpecials) {
+                false
             } else {
-                rawStripped[index]
+                val effective = if (listCommonPrefixLen in 1 until rawStripped[index].length) {
+                    rawStripped[index].substring(listCommonPrefixLen).trimStart(' ', '.', '_', '-', '·', '|', '/', ':', '：')
+                } else {
+                    rawStripped[index]
+                }
+                isNonMainlineEffective(effective.ifBlank { rawStripped[index] })
             }
-            isNonMainlineEffective(effective.ifBlank { rawStripped[index] })
         }
 
         val cleaned = Array(episodes.size) { index ->
@@ -165,7 +176,7 @@ object TmdbEpisodeMatcher {
 
         // Pass 1：强规则（显式季集、第X集、EP01 等）
         val refs = Array<EpisodeRef?>(episodes.size) { index ->
-            if (extras[index]) null else parseStrongRef(cleaned[index], safeDefaultSeason)
+            if (extras[index]) null else parseStrongRef(cleaned[index], safeDefaultSeason, includeSpecials)
         }
 
         // Pass 2：弱规则兜底（仅在未命中强规则的非特典条目内计算安全公共前缀，避免混排列表拉归零）
@@ -196,8 +207,16 @@ object TmdbEpisodeMatcher {
         vodName: String,
         flagName: String,
         episodes: List<Episode>,
+        overrideSeason: Int? = null,
     ): List<Int> {
         if (tmdbDetail.mediaType != "tv" || episodes.isEmpty()) return emptyList()
+        if (overrideSeason != null) {
+            return if (overrideSeason in 0..MAX_REASONABLE_SEASON) {
+                listOf(overrideSeason)
+            } else {
+                emptyList()
+            }
+        }
 
         val defaultSeason = detectDefaultSeason(vodName, flagName)
         val refs = parseEpisodeRefs(episodes, defaultSeason, vodName)
@@ -256,6 +275,7 @@ object TmdbEpisodeMatcher {
         tmdbDetail: TmdbDetail?,
         tmdbEpisodesBySeason: Map<Int, List<TmdbEpisode>>,
         imageBase: String,
+        overrideSeason: Int? = null,
     ): List<ResolvedEpisodeCard> {
         if (episodes.isEmpty()) return emptyList()
         if (tmdbDetail?.mediaType == "movie") {
@@ -270,8 +290,9 @@ object TmdbEpisodeMatcher {
             }
         }
 
-        val defaultSeason = detectDefaultSeason(vodName, flagName)
-        val refs = parseEpisodeRefs(episodes, defaultSeason, vodName)
+        val defaultSeason = overrideSeason ?: detectDefaultSeason(vodName, flagName)
+        val includeSpecials = overrideSeason == 0
+        val refs = parseEpisodeRefs(episodes, defaultSeason, vodName, includeSpecials = includeSpecials)
         val positiveSeasons = tmdbDetail?.seasons.orEmpty()
             .filter { it.seasonNumber > 0 }
             .sortedBy { it.seasonNumber }
@@ -295,9 +316,10 @@ object TmdbEpisodeMatcher {
             if (ref == null) {
                 MatchSlot(0, 0, null, false)
             } else {
-                var targetSeason = ref.season
+                var targetSeason = overrideSeason ?: ref.season
                 var targetEp = ref.episode
-                if (!ref.explicitSeason &&
+                if (overrideSeason == null &&
+                    !ref.explicitSeason &&
                     ref.season == 1 &&
                     positiveSeasons.size > 1 &&
                     positiveSeasons.first().episodeCount in 1 until ref.episode
@@ -443,7 +465,11 @@ object TmdbEpisodeMatcher {
         return ""
     }
 
-    private fun parseStrongRef(cleaned: String, defaultSeason: Int): EpisodeRef? {
+    private fun parseStrongRef(
+        cleaned: String,
+        defaultSeason: Int,
+        includeSpecials: Boolean = false,
+    ): EpisodeRef? {
         EXPLICIT_SE_REGEX.find(cleaned)?.let { m ->
             val s = m.groupValues[1].toIntOrNull()
             val e = m.groupValues[2].toIntOrNull()
@@ -463,6 +489,20 @@ object TmdbEpisodeMatcher {
             val e = parseChineseOrArabicInt(m.groupValues[2])
             if (s != null && e != null && s in 1..MAX_REASONABLE_SEASON && e in 1..MAX_REASONABLE_EPISODE) {
                 return EpisodeRef(s, e, explicitSeason = true)
+            }
+        }
+        if (includeSpecials) {
+            SPECIAL_EN_EP_REGEX.find(cleaned)?.let { m ->
+                val e = m.groupValues[1].toIntOrNull()
+                if (e != null && e in 1..MAX_REASONABLE_EPISODE) {
+                    return EpisodeRef(defaultSeason, e, explicitSeason = false)
+                }
+            }
+            SPECIAL_ZH_EP_REGEX.find(cleaned)?.let { m ->
+                val e = m.groupValues[1].toIntOrNull()
+                if (e != null && e in 1..MAX_REASONABLE_EPISODE) {
+                    return EpisodeRef(defaultSeason, e, explicitSeason = false)
+                }
             }
         }
         EXPLICIT_ZH_EP_REGEX.find(cleaned)?.let { m ->

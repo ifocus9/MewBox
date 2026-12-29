@@ -400,4 +400,110 @@ class TmdbEpisodeMatcherTest {
             TmdbEpisodeMatcher.resolveFallbackBackdropUrl(movieDetail, "https://image.tmdb.org/t/p"),
         )
     }
+
+    @Test
+    fun `overrideSeason locks multi-season variety show to chosen season without folding`() {
+        val detail = TmdbDetail(
+            id = 9001,
+            rawMediaType = "tv",
+            name = "喜人奇妙夜",
+            numberOfSeasons = 3,
+            seasons = listOf(
+                TmdbSeasonSummary(id = 90, seasonNumber = 0, name = "Specials", episodeCount = 274),
+                TmdbSeasonSummary(id = 91, seasonNumber = 1, name = "第 1 季", episodeCount = 23),
+                TmdbSeasonSummary(id = 92, seasonNumber = 2, name = "第 2 季", episodeCount = 23),
+                TmdbSeasonSummary(id = 93, seasonNumber = 3, name = "第 3 季", episodeCount = 10),
+            ),
+        )
+        val episodes = listOf(
+            Episode(name = "第1期", url = "u1", index = 0),
+            Episode(name = "S01E02.mkv", url = "u2", index = 1),
+            Episode(name = "第25期", url = "u25", index = 2),
+        )
+
+        val required = TmdbEpisodeMatcher.resolveRequiredSeasons(
+            tmdbDetail = detail,
+            vodName = "喜人奇妙夜",
+            flagName = "默认",
+            episodes = episodes,
+            overrideSeason = 3,
+        )
+        assertEquals(listOf(3), required)
+
+        val season3Episodes = listOf(
+            TmdbEpisode(id = 301, seasonNumber = 3, episodeNumber = 1, name = "第三季首播", stillPath = "/s3e1.jpg"),
+            TmdbEpisode(id = 302, seasonNumber = 3, episodeNumber = 2, name = "第三季第二期", stillPath = "/s3e2.jpg"),
+        )
+        val cards = TmdbEpisodeMatcher.resolveCards(
+            episodes = episodes,
+            fallbackDisplayNames = episodes.map { it.name },
+            vodName = "喜人奇妙夜",
+            flagName = "默认",
+            tmdbDetail = detail,
+            tmdbEpisodesBySeason = mapOf(3 to season3Episodes),
+            imageBase = "https://image.tmdb.org/t/p",
+            overrideSeason = 3,
+        )
+
+        assertEquals("S3E1", cards[0].badgeText)
+        assertEquals("第三季首播", cards[0].title)
+        assertEquals("https://image.tmdb.org/t/p/w300/s3e1.jpg", cards[0].stillUrl)
+        assertTrue(cards[0].matchedTmdb)
+
+        assertEquals("S3E2", cards[1].badgeText)
+        assertEquals("第三季第二期", cards[1].title)
+        assertEquals("https://image.tmdb.org/t/p/w300/s3e2.jpg", cards[1].stillUrl)
+        assertTrue(cards[1].matchedTmdb)
+
+        // 即使集号大于第 1 季集数，锁定季时也不做跨季连续折叠
+        assertEquals("S3E25", cards[2].badgeText)
+        assertFalse(cards[2].matchedTmdb)
+    }
+
+    @Test
+    fun `overrideSeason 0 includes specials extras and matches S0 episodes`() {
+        val detail = TmdbDetail(
+            id = 9001,
+            rawMediaType = "tv",
+            name = "喜人奇妙夜",
+            numberOfSeasons = 3,
+            seasons = listOf(
+                TmdbSeasonSummary(id = 90, seasonNumber = 0, name = "Specials", episodeCount = 274),
+                TmdbSeasonSummary(id = 91, seasonNumber = 1, name = "第 1 季", episodeCount = 23),
+            ),
+        )
+        val episodes = listOf(
+            Episode(name = "SP01.mkv", url = "u1", index = 0),
+            Episode(name = "特别篇02.mp4", url = "u2", index = 1),
+            Episode(name = "番外 第3集.mp4", url = "u3", index = 2),
+            Episode(name = "OVA04.mp4", url = "u4", index = 3),
+        )
+
+        val required = TmdbEpisodeMatcher.resolveRequiredSeasons(
+            tmdbDetail = detail,
+            vodName = "喜人奇妙夜",
+            flagName = "默认",
+            episodes = episodes,
+            overrideSeason = 0,
+        )
+        assertEquals(listOf(0), required)
+
+        val specialEpisodes = (1..4).map { ep ->
+            TmdbEpisode(id = ep, seasonNumber = 0, episodeNumber = ep, name = "特别内容$ep", stillPath = "/sp$ep.jpg")
+        }
+        val cards = TmdbEpisodeMatcher.resolveCards(
+            episodes = episodes,
+            fallbackDisplayNames = episodes.map { it.name },
+            vodName = "喜人奇妙夜",
+            flagName = "默认",
+            tmdbDetail = detail,
+            tmdbEpisodesBySeason = mapOf(0 to specialEpisodes),
+            imageBase = "https://image.tmdb.org/t/p",
+            overrideSeason = 0,
+        )
+
+        assertEquals(listOf("S0E1", "S0E2", "S0E3", "S0E4"), cards.map { it.badgeText })
+        assertEquals(listOf("特别内容1", "特别内容2", "特别内容3", "特别内容4"), cards.map { it.title })
+        assertTrue(cards.all { it.matchedTmdb })
+    }
 }

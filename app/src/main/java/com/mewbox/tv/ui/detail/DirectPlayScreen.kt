@@ -21,15 +21,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.player.PlayerTrack
+import com.mewbox.tv.ui.player.DlnaCastViewModel
 import com.mewbox.tv.ui.player.FullScreenEpisodeDrawer
+import com.mewbox.tv.ui.player.LocalPipState
 import com.mewbox.tv.ui.player.PlayerAdaptiveSheetHost
 import com.mewbox.tv.ui.player.PlayerToastPill
 import com.mewbox.tv.ui.player.PlayerWindowEffects
+import com.mewbox.tv.ui.player.RegisterPipPlayback
 import com.mewbox.tv.ui.player.VideoPlayerViewport
+import com.mewbox.tv.ui.player.rememberCastSessionController
 import com.mewbox.tv.ui.theme.MewBoxTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -45,12 +49,28 @@ fun DirectPlayScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: DetailViewModel = hiltViewModel(),
+    dlnaCastViewModel: DlnaCastViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by viewModel.players.state.collectAsStateWithLifecycle()
+    val castSession = rememberCastSessionController(
+        castViewModel = dlnaCastViewModel,
+        players = viewModel.players,
+        playerState = playerState,
+        vodName = state.vod?.vodName.orEmpty(),
+        episodeName = state.selectedEpisode?.name.orEmpty(),
+    )
     val snackbarHostState = remember { SnackbarHostState() }
     var showFullscreenEpisodeDrawer by remember { mutableStateOf(false) }
     var isExiting by remember { mutableStateOf(false) }
+    val isInPipMode = LocalPipState.current.isInPipMode
+    var playerBounds by remember { mutableStateOf<android.graphics.Rect?>(null) }
+
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            showFullscreenEpisodeDrawer = false
+        }
+    }
 
     fun exit() {
         if (showFullscreenEpisodeDrawer) {
@@ -59,6 +79,7 @@ fun DirectPlayScreen(
         }
         if (isExiting) return
         isExiting = true
+        dlnaCastViewModel.stopScan()
         viewModel.onExitFullscreen()
         viewModel.players.stop()
         onBack()
@@ -114,6 +135,13 @@ fun DirectPlayScreen(
                 keepScreenOnExtra = state.isResolvingPlay || state.isAutoSearching || state.isLoading,
             )
 
+            RegisterPipPlayback(
+                isActive = !isExiting,
+                playerState = playerState,
+                isExiting = isExiting,
+                sourceRect = playerBounds,
+            )
+
             val vod = state.vod ?: Vod(
                 vodId = "",
                 vodName = "",
@@ -149,30 +177,42 @@ fun DirectPlayScreen(
                 onSelectTrack = { viewModel.selectTrack(it) },
                 onDisableTrack = { viewModel.setTrackTypeDisabled(it, true) },
                 onResetToDefault = { viewModel.resetTrackTypeToDefault(it) },
+                onPlayerBoundsChanged = { playerBounds = it },
+                castState = castSession.castState,
+                onStartCastScan = castSession.onStartScan,
+                onStopCastScan = castSession.onStopScan,
+                onSelectCastDevice = castSession.onSelectDevice,
+                onCastTogglePlayPause = castSession.onTogglePlayPause,
+                onCastSeekTo = castSession.onSeekTo,
+                onCastSeekBy = castSession.onSeekBy,
+                onStopCast = castSession.onStopCast,
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // 全屏自适应选集抽屉（横屏右侧悬浮岛 / 竖屏底部 Sheet）
-            PlayerAdaptiveSheetHost(
-                visible = showFullscreenEpisodeDrawer,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                FullScreenEpisodeDrawer(
-                    flags = state.vod?.playFlags ?: emptyList(),
-                    currentFlag = state.selectedFlag,
-                    episodes = state.selectedFlag?.episodes ?: emptyList(),
-                    currentEpisode = state.selectedEpisode,
-                    isReversed = state.isEpisodeReversed,
-                    isCompactEpisodeTitle = state.isCompactEpisodeTitle,
-                    onToggleSort = { viewModel.toggleEpisodeSort() },
-                    onToggleCompact = { viewModel.toggleEpisodeCompact() },
-                    onSelectFlag = { flag -> viewModel.selectFlag(flag, playImmediately = true) },
-                    onSelectEpisode = { ep ->
-                        viewModel.selectEpisode(ep)
-                        showFullscreenEpisodeDrawer = false
-                    },
-                    onClose = { showFullscreenEpisodeDrawer = false },
-                )
+            if (!isInPipMode) {
+                // 全屏自适应选集抽屉（横屏右侧悬浮岛 / 竖屏底部 Sheet）
+                PlayerAdaptiveSheetHost(
+                    visible = showFullscreenEpisodeDrawer,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    FullScreenEpisodeDrawer(
+                        flags = state.vod?.playFlags ?: emptyList(),
+                        currentFlag = state.selectedFlag,
+                        episodes = state.selectedFlag?.episodes ?: emptyList(),
+                        currentEpisode = state.selectedEpisode,
+                        isReversed = state.isEpisodeReversed,
+                        isCompactEpisodeTitle = state.isCompactEpisodeTitle,
+                        episodeDisplayNames = state.episodeDisplayNames,
+                        onToggleSort = { viewModel.toggleEpisodeSort() },
+                        onToggleCompact = { viewModel.toggleEpisodeCompact() },
+                        onSelectFlag = { flag -> viewModel.selectFlag(flag, playImmediately = true) },
+                        onSelectEpisode = { ep ->
+                            viewModel.selectEpisode(ep)
+                            showFullscreenEpisodeDrawer = false
+                        },
+                        onClose = { showFullscreenEpisodeDrawer = false },
+                    )
+                }
             }
 
             // 退出时的纯黑遮罩：彻底避免转回竖屏和出栈期间露出下层内容
@@ -184,14 +224,16 @@ fun DirectPlayScreen(
                 )
             }
 
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 96.dp),
-            ) { data ->
-                PlayerToastPill(message = data.visuals.message)
+            if (!isInPipMode) {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(bottom = 96.dp),
+                ) { data ->
+                    PlayerToastPill(message = data.visuals.message)
+                }
             }
         }
     }

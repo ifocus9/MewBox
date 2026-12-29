@@ -104,7 +104,35 @@ data class TmdbSeasonSummary(
     @SerialName("episode_count") val episodeCount: Int = 0,
     @SerialName("air_date") val airDate: String? = null,
     @SerialName("poster_path") val posterPath: String? = null,
-)
+) {
+    val shortLabel: String
+        get() = if (seasonNumber == 0) "特别篇" else "第 $seasonNumber 季"
+
+    val displayName: String
+        get() {
+            val trimmed = name.trim()
+            return if (seasonNumber == 0) {
+                if (trimmed.isNotEmpty() && !trimmed.equals("Specials", ignoreCase = true)) {
+                    trimmed
+                } else {
+                    "特别篇"
+                }
+            } else {
+                if (trimmed.isNotEmpty() && !ENGLISH_SEASON_NAME_REGEX.matches(trimmed)) {
+                    trimmed
+                } else {
+                    "第 $seasonNumber 季"
+                }
+            }
+        }
+
+    val subtitleText: String
+        get() = if (episodeCount > 0) "$shortLabel · 共 $episodeCount 集" else shortLabel
+
+    companion object {
+        private val ENGLISH_SEASON_NAME_REGEX = Regex("(?i)^season\\s*\\d+$")
+    }
+}
 
 @Serializable
 data class TmdbEpisode(
@@ -179,4 +207,17 @@ data class TmdbDetail(
         get() = runtime?.takeIf { it > 0 }
             ?: episodeRunTime.firstOrNull { it > 0 }
             ?: 0
+
+    fun selectableSeasons(): List<TmdbSeasonSummary> {
+        if (mediaType != "tv") return emptyList()
+        val regular = seasons.filter { it.seasonNumber > 0 }.sortedBy { it.seasonNumber }
+        val specials = seasons.filter { it.seasonNumber == 0 && it.episodeCount > 0 }
+        return regular + specials
+    }
+
+    fun seasonByNumber(seasonNumber: Int?): TmdbSeasonSummary? =
+        if (seasonNumber == null) null else seasons.firstOrNull { it.seasonNumber == seasonNumber }
+
+    fun effectivePosterPath(overrideSeason: Int?): String? =
+        seasonByNumber(overrideSeason)?.posterPath?.takeIf { it.isNotBlank() } ?: posterPath
 }

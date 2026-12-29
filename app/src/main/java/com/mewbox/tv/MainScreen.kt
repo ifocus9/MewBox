@@ -75,13 +75,19 @@ import com.mewbox.tv.ui.detail.DirectPlayScreen
 import com.mewbox.tv.ui.history.HistoryScreen
 import com.mewbox.tv.ui.home.HomeScreen
 import com.mewbox.tv.ui.navbar.NavMetrics
+import com.mewbox.tv.ui.player.LocalPipState
 import com.mewbox.tv.ui.reader.BookshelfScreen
 import com.mewbox.tv.ui.reader.ReaderScreen
 import com.mewbox.tv.ui.reader.setting.ReaderSettingsScreen
 import com.mewbox.tv.ui.search.SearchScreen
+import com.mewbox.tv.ui.setting.AiSettingsScreen
 import com.mewbox.tv.ui.setting.SettingsScreen
 import com.mewbox.tv.ui.setting.TmdbSettingsScreen
 import com.mewbox.tv.ui.setting.WebDavSettingsScreen
+import com.mewbox.tv.ui.smb.SmbBrowserScreen
+import com.mewbox.tv.ui.smb.SmbPlayScreen
+import com.mewbox.tv.ui.smb.SmbSettingsScreen
+import com.mewbox.tv.ui.smb.SmbTextEditorScreen
 import com.mewbox.tv.ui.theme.LiquidGlassDefaults
 import com.mewbox.tv.ui.theme.MewBoxTheme
 import com.mewbox.tv.ui.web.fm.HtmlSourceScreen
@@ -105,10 +111,11 @@ internal fun MainScreen(
     val scope = rememberCoroutineScope()
     val activeConfig by vodConfig.observeActiveConfig().collectAsStateWithLifecycle(initialValue = null)
 
-    // Node.js 源与订阅导入的加载进度：仅在影音模式下展示
+    // Node.js 源与订阅导入的加载进度：仅在影音模式且非画中画小窗时展示
+    val isInPipMode = LocalPipState.current.isInPipMode
     val nodeLoadingText by nodeRuntime.loading.collectAsStateWithLifecycle()
     val importingText by vodConfig.importingText.collectAsStateWithLifecycle()
-    val globalLoadingText = if (appMode == AppMode.Video) (nodeLoadingText ?: importingText) else null
+    val globalLoadingText = if (appMode == AppMode.Video && !isInPipMode) (nodeLoadingText ?: importingText) else null
     LaunchedEffect(nodeRuntime) {
         nodeRuntime.results.collect { event ->
             if (settings.currentAppMode == AppMode.Video) {
@@ -155,7 +162,9 @@ internal fun MainScreen(
                         popUpTo(0) { inclusive = true }
                         launchSingleTop = true
                     }
-                    nodeRuntime.warmUpIfNecessary()
+                    if (!vodConfig.launchBootConfigIfNeeded() && !vodConfig.isConfiguring.value) {
+                        nodeRuntime.warmUpIfNecessary()
+                    }
                 }
             }
         }
@@ -242,8 +251,10 @@ internal fun MainScreen(
                             onNavigateToSearch = navigateToSearch,
                             onNavigateToPlayFromHistory = navigateToPlayFromHistory,
                             onNavigateToTmdb = { nav.navigate("tmdb_settings") },
+                            onNavigateToAi = { nav.navigate("ai_settings") },
                             onNavigateToArchive = { nav.navigate("media_archive?tab=watch") },
                             onNavigateToWebDav = { nav.navigate("webdav_settings") },
+                            onNavigateToSmb = { nav.navigate("smb_settings") },
                             onSwitchToReaderMode = { switchAppMode(AppMode.Reader) },
                         )
                     }
@@ -286,8 +297,10 @@ internal fun MainScreen(
                         SettingsScreen(
                             onSwitchToHome = { nav.popBackStack("main", inclusive = false) },
                             onNavigateToTmdb = { nav.navigate("tmdb_settings") },
+                            onNavigateToAi = { nav.navigate("ai_settings") },
                             onNavigateToArchive = { nav.navigate("media_archive?tab=watch") },
                             onNavigateToWebDav = { nav.navigate("webdav_settings") },
+                            onNavigateToSmb = { nav.navigate("smb_settings") },
                             onSwitchToReaderMode = { switchAppMode(AppMode.Reader) },
                         )
                     }
@@ -297,8 +310,102 @@ internal fun MainScreen(
                         onBack = { nav.popBackStack() },
                     )
                 }
+                composable(route = "ai_settings") {
+                    AiSettingsScreen(
+                        onBack = { nav.popBackStack() },
+                    )
+                }
                 composable(route = "webdav_settings") {
                     WebDavSettingsScreen(
+                        onBack = { nav.popBackStack() },
+                    )
+                }
+                composable(route = "smb_settings") {
+                    SmbSettingsScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenBrowser = { connectionId ->
+                            nav.navigate("smb_browser/${Uri.encode(connectionId)}")
+                        },
+                    )
+                }
+                composable(
+                    route = "smb_browser/{connectionId}",
+                    arguments = listOf(
+                        navArgument("connectionId") { type = NavType.StringType },
+                    ),
+                ) { backStackEntry ->
+                    val shouldRefresh by backStackEntry.savedStateHandle
+                        .getStateFlow("smb_refresh", false)
+                        .collectAsStateWithLifecycle()
+                    SmbBrowserScreen(
+                        onBack = { nav.popBackStack() },
+                        onBackToSettings = {
+                            if (!nav.popBackStack("settings", inclusive = false)) {
+                                nav.popBackStack()
+                            }
+                        },
+                        onPlayVideo = { connectionId, share, path ->
+                            nav.navigate(
+                                "smb_play/${Uri.encode(connectionId)}?share=${Uri.encode(share)}&path=${Uri.encode(path)}",
+                            )
+                        },
+                        onEditText = { connectionId, share, path, isNew ->
+                            nav.navigate(
+                                "smb_edit/${Uri.encode(connectionId)}?share=${Uri.encode(share)}&path=${Uri.encode(path)}&isNew=$isNew",
+                            )
+                        },
+                        shouldRefresh = shouldRefresh,
+                        onRefreshConsumed = {
+                            backStackEntry.savedStateHandle["smb_refresh"] = false
+                        },
+                    )
+                }
+                composable(
+                    route = "smb_edit/{connectionId}?share={share}&path={path}&isNew={isNew}",
+                    arguments = listOf(
+                        navArgument("connectionId") { type = NavType.StringType },
+                        navArgument("share") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("path") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("isNew") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        },
+                    ),
+                ) {
+                    SmbTextEditorScreen(
+                        onBack = { hasSaved ->
+                            if (hasSaved) {
+                                nav.previousBackStackEntry?.savedStateHandle?.set("smb_refresh", true)
+                            }
+                            nav.popBackStack()
+                        },
+                    )
+                }
+                composable(
+                    route = "smb_play/{connectionId}?share={share}&path={path}",
+                    arguments = listOf(
+                        navArgument("connectionId") { type = NavType.StringType },
+                        navArgument("share") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("path") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                    ),
+                    enterTransition = { fadeIn(tween(150)) },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None },
+                ) {
+                    SmbPlayScreen(
                         onBack = { nav.popBackStack() },
                     )
                 }
@@ -499,8 +606,10 @@ private fun MainTabScreen(
     onNavigateToSearch: (String) -> Unit,
     onNavigateToPlayFromHistory: (String, String, String, String) -> Unit,
     onNavigateToTmdb: () -> Unit,
+    onNavigateToAi: () -> Unit,
     onNavigateToArchive: () -> Unit,
     onNavigateToWebDav: () -> Unit,
+    onNavigateToSmb: () -> Unit,
     onSwitchToReaderMode: () -> Unit,
 ) {
     val pagerState = rememberPagerState(pageCount = { MainTab.entries.size })
@@ -588,8 +697,10 @@ private fun MainTabScreen(
                             scope.launch { pagerState.animateScrollToPage(0) }
                         },
                         onNavigateToTmdb = onNavigateToTmdb,
+                        onNavigateToAi = onNavigateToAi,
                         onNavigateToArchive = onNavigateToArchive,
                         onNavigateToWebDav = onNavigateToWebDav,
+                        onNavigateToSmb = onNavigateToSmb,
                         onSwitchToReaderMode = onSwitchToReaderMode,
                     )
                 }

@@ -73,6 +73,7 @@ fun EpisodeRow(
     selectedEpisode: Episode?,
     isReversed: Boolean,
     isCompactEpisodeTitle: Boolean,
+    episodeDisplayNames: List<String> = emptyList(),
     onToggleReverse: () -> Unit,
     onToggleCompact: () -> Unit,
     onEpisodeClick: (Episode) -> Unit,
@@ -87,6 +88,7 @@ fun EpisodeRow(
     tmdbImageBase: String = "",
     quickBackdrop: String? = null,
     tmdbEpisodesBySeason: Map<Int, List<TmdbEpisode>> = emptyMap(),
+    tmdbSeasonOverride: Int? = null,
     isTmdbEpisodeCardEnabled: Boolean = true,
     onToggleTmdbEpisodeCards: () -> Unit = {},
 ) {
@@ -96,7 +98,14 @@ fun EpisodeRow(
     val displayEpisodes = remember(episodes, isReversed) {
         if (isReversed) episodes.asReversed() else episodes
     }
-    val displayNames = rememberEpisodeDisplayNames(episodes, isCompactEpisodeTitle)
+    val fallbackDisplayNames = rememberEpisodeDisplayNames(episodes, isCompactEpisodeTitle)
+    val displayNames = remember(episodes, isCompactEpisodeTitle, episodeDisplayNames, fallbackDisplayNames) {
+        if (isCompactEpisodeTitle && episodeDisplayNames.size == episodes.size) {
+            episodeDisplayNames
+        } else {
+            fallbackDisplayNames
+        }
+    }
     val orderedNames = remember(displayNames, isReversed) {
         if (isReversed) displayNames.asReversed() else displayNames
     }
@@ -122,6 +131,7 @@ fun EpisodeRow(
         flagName,
         tmdbDetail,
         tmdbEpisodesBySeason,
+        tmdbSeasonOverride,
         tmdbImageBase,
         showTmdbEpisodeCards,
     ) {
@@ -136,6 +146,7 @@ fun EpisodeRow(
                 tmdbDetail = tmdbDetail,
                 tmdbEpisodesBySeason = tmdbEpisodesBySeason,
                 imageBase = tmdbImageBase,
+                overrideSeason = tmdbSeasonOverride,
             )
         }
     }

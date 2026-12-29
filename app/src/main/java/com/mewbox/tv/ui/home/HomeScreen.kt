@@ -62,7 +62,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -244,7 +244,7 @@ fun HomeScreen(
         )
         return
     }
-    if (state.isNodeLoading) {
+    if (state.isNodeLoading && state.items.isEmpty() && state.classes.isEmpty()) {
         return
     }
 

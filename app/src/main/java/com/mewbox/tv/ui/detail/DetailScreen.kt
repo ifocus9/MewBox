@@ -51,7 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -60,12 +60,16 @@ import com.mewbox.tv.ui.components.ErrorState
 import com.mewbox.tv.ui.components.LoadingState
 import com.mewbox.tv.ui.components.LocalTopBarGlassBackdrop
 import com.mewbox.tv.player.PlayerTrack
+import com.mewbox.tv.ui.player.DlnaCastViewModel
 import com.mewbox.tv.ui.player.FullScreenEpisodeDrawer
+import com.mewbox.tv.ui.player.LocalPipState
 import com.mewbox.tv.ui.player.PlayerAdaptiveSheetHost
 import com.mewbox.tv.ui.player.PlayerToastPill
 import com.mewbox.tv.ui.player.PlayerWindowEffects
 import com.mewbox.tv.ui.player.PresentationMode
+import com.mewbox.tv.ui.player.RegisterPipPlayback
 import com.mewbox.tv.ui.player.VideoPlayerViewport
+import com.mewbox.tv.ui.player.rememberCastSessionController
 import com.mewbox.tv.ui.theme.DynamicTheme
 import com.mewbox.tv.ui.theme.GLASS_BACKDROP_BAND_MARGIN_DP
 import com.mewbox.tv.ui.theme.ImagePalette
@@ -88,10 +92,18 @@ fun DetailScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: DetailViewModel = hiltViewModel(),
+    dlnaCastViewModel: DlnaCastViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by viewModel.players.state.collectAsStateWithLifecycle()
+    val castSession = rememberCastSessionController(
+        castViewModel = dlnaCastViewModel,
+        players = viewModel.players,
+        playerState = playerState,
+        vodName = state.vod?.vodName.orEmpty(),
+        episodeName = state.selectedEpisode?.name.orEmpty(),
+    )
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -124,6 +136,14 @@ fun DetailScreen(
 
     val slideProgress = if (inTransition) slideAnim.value else if (presentation.isFullscreen) 1f else 0f
     var showFullscreenEpisodeDrawer by remember { mutableStateOf(false) }
+    val isInPipMode = LocalPipState.current.isInPipMode
+    var playerBounds by remember { mutableStateOf<android.graphics.Rect?>(null) }
+
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            showFullscreenEpisodeDrawer = false
+        }
+    }
 
     fun enterPlayer() {
         if (presentation.isFullscreen || enteringFullscreen) return
@@ -138,6 +158,7 @@ fun DetailScreen(
             enteringFullscreen = false
         }
         exitingFullscreen = true
+        dlnaCastViewModel.stopScan()
         viewModel.onExitFullscreen()
     }
 
@@ -159,9 +180,17 @@ fun DetailScreen(
 
     val initialPic = viewModel.initialVodPic.ifBlank { state.vod?.vodPic.orEmpty() }
 
-    val backdropUrl = state.tmdbDetail?.backdropPath?.takeIf { it.isNotBlank() }?.let {
-        TmdbClient.imageUrl(state.tmdbImageBase, it, "w1280")
+    val overrideSeasonPosterPath = if (state.tmdbSeasonOverride != null) {
+        state.tmdbDetail?.seasonByNumber(state.tmdbSeasonOverride)?.posterPath?.takeIf { it.isNotBlank() }
+    } else {
+        null
     }
+    val backdropUrl = overrideSeasonPosterPath?.let {
+        TmdbClient.imageUrl(state.tmdbImageBase, it, "w780")
+    }
+        ?: state.tmdbDetail?.backdropPath?.takeIf { it.isNotBlank() }?.let {
+            TmdbClient.imageUrl(state.tmdbImageBase, it, "w1280")
+        }
         ?: state.quickBackdrop
         ?: state.tmdbDetail?.posterPath?.takeIf { it.isNotBlank() }?.let {
             TmdbClient.imageUrl(state.tmdbImageBase, it, "w780")
@@ -199,6 +228,13 @@ fun DetailScreen(
         isFullscreen = presentation.isFullscreen,
         playerState = playerState,
         keepScreenOnExtra = state.isResolvingPlay || state.isAutoSearching,
+    )
+
+    RegisterPipPlayback(
+        isActive = presentation.isFullscreen && !exitingFullscreen,
+        playerState = playerState,
+        isExiting = exitingFullscreen,
+        sourceRect = playerBounds,
     )
 
     // 拦截物理/手势返回键：
@@ -267,6 +303,43 @@ fun DetailScreen(
                     .onSizeChanged { slideWidthPx = it.width.toFloat() }
                     .background(Color.Black),
             ) {
+                if (isInPipMode && isPlayerMounted && state.vod != null) {
+                    val vod = requireNotNull(state.vod)
+                    VideoPlayerViewport(
+                        vod = vod,
+                        players = viewModel.players,
+                        playerState = playerState,
+                        currentEpisodeName = state.selectedEpisode?.name ?: "",
+                        hasPrevEpisode = state.hasPreviousEpisode,
+                        hasNextEpisode = state.hasNextEpisode,
+                        playUrls = state.playUrls,
+                        selectedPlayUrl = state.selectedPlayUrl,
+                        onSelectPlayUrl = { viewModel.selectPlayUrl(it) },
+                        isResolvingPlay = state.isResolvingPlay,
+                        isAutoSearching = state.isAutoSearching,
+                        autoSearchMessage = state.autoSearchMessage,
+                        onBack = { exitPlayer() },
+                        onPlayPauseToggle = { viewModel.players.togglePlayPause() },
+                        onSeekTo = { viewModel.players.seekTo(it) },
+                        onPlayPrevious = { viewModel.playPreviousEpisode() },
+                        onPlayNext = { viewModel.playNextEpisode() },
+                        onRefreshPlayback = { viewModel.refreshPlayback() },
+                        onOpenEpisodeDrawer = { showFullscreenEpisodeDrawer = true },
+                        opening = state.opening,
+                        ending = state.ending,
+                        onSetOpening = { viewModel.setOpening() },
+                        onResetOpening = { viewModel.resetOpening() },
+                        onSetEnding = { viewModel.setEnding() },
+                        onResetEnding = { viewModel.resetEnding() },
+                        onSelectTrack = { viewModel.selectTrack(it) },
+                        onDisableTrack = { viewModel.setTrackTypeDisabled(it, true) },
+                        onResetToDefault = { viewModel.resetTrackTypeToDefault(it) },
+                        onPlayerBoundsChanged = { playerBounds = it },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    return@Box
+                }
+
                 // 背景虚化海报与详情内容主体（共享层，供顶部液态玻璃按钮实时采集折射背景）
                 Box(
                     modifier = Modifier
@@ -335,6 +408,7 @@ fun DetailScreen(
                                     currentEpisode = state.selectedEpisode,
                                     isEpisodeReversed = state.isEpisodeReversed,
                                     isCompactEpisodeTitle = state.isCompactEpisodeTitle,
+                                    episodeDisplayNames = state.episodeDisplayNames,
                                     changeSources = state.changeSources,
                                     isSearchingChangeSources = state.isSearchingChangeSources,
                                     currentSiteKey = state.currentSite?.key ?: "",
@@ -357,6 +431,7 @@ fun DetailScreen(
                                     quickBackdrop = state.quickBackdrop,
                                     quickPoster = state.quickPoster,
                                     tmdbEpisodesBySeason = state.tmdbEpisodesBySeason,
+                                    tmdbSeasonOverride = state.tmdbSeasonOverride,
                                     isTmdbEpisodeCardEnabled = state.isTmdbEpisodeCardEnabled,
                                     onToggleTmdbEpisodeCards = { viewModel.toggleTmdbEpisodeCards() },
                                     onTitleLongClick = { viewModel.triggerChangeSourcesSearch() },
@@ -371,8 +446,15 @@ fun DetailScreen(
                                         searchError = state.tmdbSearchError,
                                         isConfigured = state.isTmdbConfigured,
                                         imageBase = state.tmdbImageBase,
+                                        currentMatchedDetail = state.tmdbDetail,
+                                        currentSeasonOverride = state.tmdbSeasonOverride,
+                                        seasonPickDetail = state.tmdbSeasonPickDetail,
+                                        isLoadingSeasonOptions = state.isLoadingTmdbSeasonOptions,
                                         onSearch = { viewModel.searchTmdb(it) },
-                                        onSelect = { viewModel.applyTmdbMatch(it) },
+                                        onSelect = { viewModel.selectTmdbCandidate(it) },
+                                        onOpenCurrentSeasonPicker = { viewModel.openCurrentTmdbSeasonPicker() },
+                                        onSelectSeason = { detail, season -> viewModel.confirmTmdbSeason(detail, season) },
+                                        onBackToSearch = { viewModel.backToTmdbSearch() },
                                         onDismiss = { viewModel.closeTmdbMatchDialog() },
                                     )
                                 }
@@ -455,6 +537,15 @@ fun DetailScreen(
                                 onSelectTrack = { viewModel.selectTrack(it) },
                                 onDisableTrack = { viewModel.setTrackTypeDisabled(it, true) },
                                 onResetToDefault = { viewModel.resetTrackTypeToDefault(it) },
+                                onPlayerBoundsChanged = { playerBounds = it },
+                                castState = castSession.castState,
+                                onStartCastScan = castSession.onStartScan,
+                                onStopCastScan = castSession.onStopScan,
+                                onSelectCastDevice = castSession.onSelectDevice,
+                                onCastTogglePlayPause = castSession.onTogglePlayPause,
+                                onCastSeekTo = castSession.onSeekTo,
+                                onCastSeekBy = castSession.onSeekBy,
+                                onStopCast = castSession.onStopCast,
                                 modifier = Modifier.fillMaxSize(),
                             )
 
@@ -470,6 +561,7 @@ fun DetailScreen(
                                     currentEpisode = state.selectedEpisode,
                                     isReversed = state.isEpisodeReversed,
                                     isCompactEpisodeTitle = state.isCompactEpisodeTitle,
+                                    episodeDisplayNames = state.episodeDisplayNames,
                                     onToggleSort = { viewModel.toggleEpisodeSort() },
                                     onToggleCompact = { viewModel.toggleEpisodeCompact() },
                                     onSelectFlag = { flag -> viewModel.selectFlag(flag, playImmediately = true) },

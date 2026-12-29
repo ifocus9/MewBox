@@ -24,14 +24,17 @@ data class DetailUiState(
     val changeSources: List<Vod> = emptyList(),
     val isSearchingChangeSources: Boolean = false,
     val isEpisodeReversed: Boolean = false,
-    /** 选集标题精简（对齐 MewPlayer 的「精简」开关），全局记忆 */
+    /** 选集标题精简（对齐 MewPlayer 的「精简」开关，并与 AI 详情页集名净化开关联动），全局记忆 */
     val isCompactEpisodeTitle: Boolean = false,
+    /** 当前选中线路经 AI 或本地规则净化后的展示集名（与 episodes 同序） */
+    val episodeDisplayNames: List<String> = emptyList(),
     val hasPreviousEpisode: Boolean = false,
     val hasNextEpisode: Boolean = false,
     val error: String? = null,
     val toastMessage: String? = null,
     val tmdbDetail: TmdbDetail? = null,
     val tmdbImageBase: String = "",
+    val tmdbSeasonOverride: Int? = null,
     val tmdbEpisodesBySeason: Map<Int, List<TmdbEpisode>> = emptyMap(),
     /** 剧照选集卡片开关，全局记忆 */
     val isTmdbEpisodeCardEnabled: Boolean = true,
@@ -44,6 +47,8 @@ data class DetailUiState(
     val isSearchingTmdb: Boolean = false,
     val tmdbSearchKeyword: String = "",
     val tmdbSearchResults: List<TmdbMedia> = emptyList(),
+    val tmdbSeasonPickDetail: TmdbDetail? = null,
+    val isLoadingTmdbSeasonOptions: Boolean = false,
     val opening: Long = 0L,
     val ending: Long = 0L,
     val closeScreen: Boolean = false,

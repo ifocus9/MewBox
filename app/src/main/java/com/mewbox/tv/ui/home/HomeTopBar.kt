@@ -3,7 +3,6 @@ package com.mewbox.tv.ui.home
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,20 +36,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.capsule.ContinuousCapsule
-import com.mewbox.tv.R
 import com.mewbox.tv.ui.components.glassTopBarSurface
 import com.mewbox.tv.ui.theme.MewBoxTheme
 
 /**
  * 首页顶部操作栏：
- * - 左侧站点选择胶囊（Logo 点击切订阅，站点名+箭头整块点击换源/长按刷新订阅），自适应液态玻璃与拟态玻璃
+ * - 左侧站点选择胶囊（左侧图标点击切订阅，站点名+箭头整块点击换源/长按刷新订阅），自适应液态玻璃与拟态玻璃
  * - 右侧独立圆形玻璃筛选按钮（当前分类存在筛选项时展示，已激活筛选时显示数字角标）
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -85,19 +82,21 @@ fun HomeTopBar(
                 modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_logo),
-                    contentDescription = "切换订阅",
-                    contentScale = ContentScale.Crop,
+                Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onLogoClick,
-                        ),
-                )
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        .clickable(onClick = onLogoClick),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Dns,
+                        contentDescription = "切换订阅",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
 
                 Row(
                     modifier = Modifier

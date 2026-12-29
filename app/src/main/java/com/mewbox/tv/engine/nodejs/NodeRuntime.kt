@@ -29,11 +29,18 @@ enum class NodeBootStage { SUCCESS, FAILED }
 data class NodeBootEvent(val stage: NodeBootStage, val message: String)
 
 @Singleton
-class NodeRuntime @Inject constructor(
-    @ApplicationContext private val context: Context,
+class NodeRuntime internal constructor(
+    private val context: Context,
     private val messageBridge: LocalMessageBridge,
     private val settings: SettingsRepository,
+    private val isClientRunningOverride: (() -> Boolean)?,
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        messageBridge: LocalMessageBridge,
+        settings: SettingsRepository,
+    ) : this(context, messageBridge, settings, null)
     val client: NodeClient by lazy {
         NodeClient(context, messageBridge)
     }
@@ -71,7 +78,7 @@ class NodeRuntime @Inject constructor(
 
     fun isLocalNodeSource(url: String): Boolean = NodeBundle.isLocalNodeSource(url)
 
-    fun isRunning(): Boolean = client.isRunning()
+    fun isRunning(): Boolean = isClientRunningOverride?.invoke() ?: client.isRunning()
 
     fun shouldKeepAliveOnExit(): Boolean = client.isForegroundShareActive()
 
@@ -98,7 +105,10 @@ class NodeRuntime @Inject constructor(
         notify: Boolean = true,
         showLoading: Boolean = true,
     ): Boolean = withContext(Dispatchers.IO) {
-        if (client.isRunning()) return@withContext true
+        if (isRunning()) {
+            clearBootPlaceholderLoading()
+            return@withContext true
+        }
         val id = if (showLoading) sequence.incrementAndGet() else 0
         if (showLoading) {
             setLoading(id, initialText(source))
@@ -130,19 +140,23 @@ class NodeRuntime @Inject constructor(
      * 在当前订阅源为 Node 或本地已存在 Node 缓存包时后台拉起，不弹出遮罩与通知。
      */
     suspend fun warmUpIfNecessary(): Boolean = withContext(Dispatchers.IO) {
-        if (client.isRunning()) return@withContext true
-        val currentUrl = settings.currentConfigUrl
-        val targetSource = if (isConfig(currentUrl)) currentUrl else null
-        if (targetSource != null || hasCachedBundle(null)) {
-            try {
-                Timber.i("检测到 Node 服务未运行，切回前台静默预热拉起: %s", targetSource ?: "cached_bundle")
-                ensureStarted(source = targetSource, notify = false, showLoading = false)
-            } catch (e: Exception) {
-                Timber.w(e, "静默预热拉起 Node.js 运行时失败: %s", targetSource ?: "cached_bundle")
-                false
+        try {
+            if (isRunning()) return@withContext true
+            val currentUrl = settings.currentConfigUrl
+            val targetSource = if (isConfig(currentUrl)) currentUrl else null
+            if (targetSource != null || hasCachedBundle(null)) {
+                try {
+                    Timber.i("检测到 Node 服务未运行，切回前台静默预热拉起: %s", targetSource ?: "cached_bundle")
+                    ensureStarted(source = targetSource, notify = false, showLoading = false)
+                } catch (e: Exception) {
+                    Timber.w(e, "静默预热拉起 Node.js 运行时失败: %s", targetSource ?: "cached_bundle")
+                    false
+                }
+            } else {
+                true
             }
-        } else {
-            true
+        } finally {
+            clearBootPlaceholderLoading()
         }
     }
 
@@ -191,6 +205,16 @@ class NodeRuntime @Inject constructor(
     fun accept() = client.accept()
 
     fun clear() = client.clear()
+
+    /**
+     * 仅清理构造时预置的冷启动 loading 占位态（`sequence == 0`）。
+     * 若已有显式前台加载接管（`sequence > 0`），绝不干扰其 loading 文案与清理令牌。
+     */
+    internal fun clearBootPlaceholderLoading() {
+        if (sequence.compareAndSet(0, 1)) {
+            _loading.value = null
+        }
+    }
 
     fun clearLoadingForce() {
         sequence.incrementAndGet()

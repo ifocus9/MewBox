@@ -6,11 +6,14 @@ import android.os.PowerManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fongmi.nodejs.NodeClient
+import com.mewbox.tv.api.ai.AiConfigRepository
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.config.SubscriptionCoordinator
 import com.mewbox.tv.api.config.VodConfig
+import com.mewbox.tv.api.smb.SmbConfigRepository
 import com.mewbox.tv.api.sync.WebDavConfigRepository
 import com.mewbox.tv.api.tmdb.TmdbRepository
+import com.mewbox.tv.bean.AiConfig
 import com.mewbox.tv.bean.Config
 import com.mewbox.tv.bean.Site
 import com.mewbox.tv.bean.ThemeColor
@@ -50,9 +53,11 @@ data class SettingsUiState(
     val savedConfigUrl: String = "",
     val cacheSize: String = "0.0 MB",
     val tmdbConfig: TmdbConfig = TmdbConfig(),
+    val aiConfig: AiConfig = AiConfig(),
     val doubanUid: String = "",
     val themeMode: ThemeMode = ThemeMode.Auto,
     val themeColorArgb: Int = ThemeColor.DEFAULT_ARGB,
+    val autoPipEnabled: Boolean = true,
     val t4ShareEnabled: Boolean = false,
     val t4ShareSwitching: Boolean = false,
     val t4LocalUrl: String = "",
@@ -60,6 +65,7 @@ data class SettingsUiState(
     val batteryOptimizationIgnored: Boolean = true,
     val archiveTotalCount: Int = 0,
     val webDavEnabled: Boolean = false,
+    val smbConnectionCount: Int = 0,
     val importing: Boolean = false,
     /** 是否展示导入遮罩：Node.js 源交给全局 loading，避免两层提示叠加 */
     val showImportOverlay: Boolean = false,
@@ -76,9 +82,11 @@ class SettingsViewModel @Inject constructor(
     private val settings: SettingsRepository,
     private val router: SpiderRouter,
     private val tmdbRepository: TmdbRepository,
+    private val aiConfigRepository: AiConfigRepository,
     private val nodeRuntime: NodeRuntime,
     archiveRepository: ArchiveRepository,
     webDavConfigRepository: WebDavConfigRepository,
+    smbConfigRepository: SmbConfigRepository,
 ) : ViewModel() {
 
     private data class Transient(
@@ -172,9 +180,22 @@ class SettingsViewModel @Inject constructor(
     private val archiveSyncFlow = combine(
         archiveRepository.observeTotalArchiveCount(),
         webDavConfigRepository.configFlow,
-    ) { archiveCount, webdav -> archiveCount to webdav.enabled }
+        smbConfigRepository.connectionsFlow,
+        settings.autoPipEnabledFlow,
+        aiConfigRepository.configFlow,
+    ) { archiveCount, webdav, smbList, autoPip, aiConfig ->
+        ArchiveAndPipSnapshot(archiveCount, webdav.enabled, smbList.size, autoPip, aiConfig)
+    }
 
-    val uiState: StateFlow<SettingsUiState> = combine(baseDataFlow, t4ShareFlow, archiveSyncFlow) { base, t4, (archiveCount, webDavEnabled) ->
+    private data class ArchiveAndPipSnapshot(
+        val archiveCount: Int,
+        val webDavEnabled: Boolean,
+        val smbCount: Int,
+        val autoPipEnabled: Boolean,
+        val aiConfig: AiConfig,
+    )
+
+    val uiState: StateFlow<SettingsUiState> = combine(baseDataFlow, t4ShareFlow, archiveSyncFlow) { base, t4, extras ->
         SettingsUiState(
             sites = base.sites.filter { !it.hide }.map { SiteItem(it, router.isSupported(it)) },
             configs = base.configs,
@@ -182,16 +203,19 @@ class SettingsViewModel @Inject constructor(
             savedConfigUrl = base.url,
             cacheSize = base.cache,
             tmdbConfig = base.tmdb,
+            aiConfig = extras.aiConfig,
             doubanUid = base.uid,
             themeMode = base.themeMode,
             themeColorArgb = base.themeColorArgb,
+            autoPipEnabled = extras.autoPipEnabled,
             t4ShareEnabled = t4.active,
             t4ShareSwitching = t4.switching,
             t4LocalUrl = NodeT4Endpoint.buildLocalT4Url(t4.serverAddress),
             t4LanUrl = NodeT4Endpoint.buildLanT4Url(t4.serverAddress, t4.lanIp),
             batteryOptimizationIgnored = t4.batteryIgnored,
-            archiveTotalCount = archiveCount,
-            webDavEnabled = webDavEnabled,
+            archiveTotalCount = extras.archiveCount,
+            webDavEnabled = extras.webDavEnabled,
+            smbConnectionCount = extras.smbCount,
             importing = base.transient.importing,
             showImportOverlay = base.transient.importing && base.transient.showOverlay,
             message = base.transient.message,
@@ -202,6 +226,7 @@ class SettingsViewModel @Inject constructor(
         SettingsUiState(
             themeMode = settings.currentThemeMode,
             themeColorArgb = settings.currentThemeColorArgb,
+            autoPipEnabled = settings.autoPipEnabled,
         ),
     )
 
@@ -371,6 +396,12 @@ class SettingsViewModel @Inject constructor(
     fun setThemeColor(argb: Int) {
         viewModelScope.launch {
             settings.setThemeColorArgb(argb)
+        }
+    }
+
+    fun setAutoPipEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settings.setAutoPipEnabled(enabled)
         }
     }
 

@@ -4,21 +4,24 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mewbox.tv.api.config.SettingsRepository
+import com.mewbox.tv.bean.AiConfig
 import com.mewbox.tv.bean.Site
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.catvod.SpiderRouter
 import com.mewbox.tv.db.SiteDao
 import com.mewbox.tv.domain.HotRankingRepository
 import com.mewbox.tv.domain.SiteRepository
+import com.mewbox.tv.domain.ai.TitlePurificationService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import timber.log.Timber
 import javax.inject.Inject
 
 data class SiteResultItem(
@@ -32,6 +35,8 @@ data class SearchUiState(
     val hasSearched: Boolean = false,
     val isSearching: Boolean = false,
     val results: List<Vod> = emptyList(),
+    /** 净化后的搜索结果标题映射（key = "${siteKey}_${vodId}"） */
+    val purifiedTitles: Map<String, String> = emptyMap(),
     val history: List<String> = emptyList(),
     val selectedSiteKey: String? = null,
     val searchTargetSiteKey: String? = null,
@@ -51,6 +56,7 @@ class SearchViewModel @Inject constructor(
     private val router: SpiderRouter,
     private val hotRankingRepository: HotRankingRepository,
     private val settingsRepository: SettingsRepository,
+    private val titlePurificationService: TitlePurificationService,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -63,15 +69,151 @@ class SearchViewModel @Inject constructor(
     )
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
+    private val _searchPaused = MutableStateFlow(false)
     private var searchJob: Job? = null
+    private var purifyJob: Job? = null
+    private var purifySignal: Channel<Unit>? = null
+    @Volatile
+    private var pendingFlushRequested: Boolean = false
+    private var searchGeneration: Long = 0L
+    private var latestAiConfig: AiConfig = AiConfig()
+    private val pendingPurifyLock = Any()
+    private val pendingPurifyItems = ArrayList<Pair<String, String>>()
 
     init {
         loadAvailableSites()
         loadHotRankings()
         observeSearchHistory()
+        observeAiConfig()
         val initialKeyword = savedStateHandle.get<String>("keyword")?.trim().orEmpty()
         if (initialKeyword.isNotEmpty()) {
             search(initialKeyword)
+        }
+    }
+
+    private fun observeAiConfig() {
+        viewModelScope.launch {
+            titlePurificationService.configFlow.collect { config ->
+                val prev = latestAiConfig
+                latestAiConfig = config
+                if (!config.searchTitlePurifyEnabled) {
+                    resetPurifyQueue()
+                    if (_uiState.value.purifiedTitles.isNotEmpty()) {
+                        _uiState.update { it.copy(purifiedTitles = emptyMap()) }
+                    }
+                    return@collect
+                }
+                val configChanged = !prev.searchTitlePurifyEnabled ||
+                    prev.modelFingerprint != config.modelFingerprint ||
+                    prev.hasRemoteModel != config.hasRemoteModel
+                val existing = _uiState.value.results
+                if (configChanged && existing.isNotEmpty()) {
+                    repurifyExistingResults(existing, config)
+                }
+            }
+        }
+    }
+
+    private fun resetPurifyQueue() {
+        purifyJob?.cancel()
+        purifyJob = null
+        purifySignal?.close()
+        purifySignal = null
+        pendingFlushRequested = false
+        synchronized(pendingPurifyLock) { pendingPurifyItems.clear() }
+    }
+
+    private fun repurifyExistingResults(results: List<Vod>, config: AiConfig) {
+        val generation = ++searchGeneration
+        resetPurifyQueue()
+        val previews = LinkedHashMap<String, String>(results.size)
+        val misses = mutableListOf<Pair<String, String>>()
+        for (vod in results) {
+            val key = "${vod.siteKey}_${vod.vodId}"
+            val (preview, hit) = titlePurificationService.previewSearchTitle(vod.vodName, config)
+            previews[key] = preview
+            if (!hit && config.hasRemoteModel) {
+                misses.add(key to vod.vodName)
+            }
+        }
+        _uiState.update { it.copy(purifiedTitles = previews) }
+        if (misses.isNotEmpty()) {
+            synchronized(pendingPurifyLock) { pendingPurifyItems.addAll(misses) }
+            schedulePendingPurify(generation, config, flushNow = true)
+        }
+    }
+
+    /**
+     * 单消费者顺序排空待净化队列：流式新结果到达或搜索结束时只发唤醒信号，
+     * 绝不 cancel 正在等待模型响应的批次；使用独立 flush 标志避免被 CONFLATED 通道覆盖。
+     */
+    private fun schedulePendingPurify(generation: Long, config: AiConfig, flushNow: Boolean) {
+        if (!config.searchTitlePurifyEnabled || !config.hasRemoteModel) return
+        if (flushNow) {
+            pendingFlushRequested = true
+        }
+        val existingSignal = purifySignal
+        if (purifyJob?.isActive == true && existingSignal != null) {
+            existingSignal.trySend(Unit)
+            return
+        }
+
+        val signal = Channel<Unit>(Channel.CONFLATED)
+        purifySignal = signal
+        signal.trySend(Unit)
+        purifyJob = viewModelScope.launch {
+            for (ignored in signal) {
+                while (true) {
+                    val queueSize = synchronized(pendingPurifyLock) { pendingPurifyItems.size }
+                    if (queueSize == 0) {
+                        pendingFlushRequested = false
+                        break
+                    }
+                    if (!pendingFlushRequested && queueSize < TitlePurificationService.SEARCH_BATCH_SIZE) {
+                        delay(350L)
+                        val afterDelaySize = synchronized(pendingPurifyLock) { pendingPurifyItems.size }
+                        if (afterDelaySize == 0) {
+                            pendingFlushRequested = false
+                            break
+                        }
+                    }
+                    val batch = synchronized(pendingPurifyLock) {
+                        if (pendingPurifyItems.isEmpty()) return@synchronized emptyList()
+                        val take = minOf(TitlePurificationService.SEARCH_BATCH_SIZE, pendingPurifyItems.size)
+                        ArrayList(pendingPurifyItems.subList(0, take)).also {
+                            pendingPurifyItems.subList(0, take).clear()
+                        }
+                    }
+                    if (batch.isEmpty()) break
+                    val purifiedByRaw = titlePurificationService.purifySearchTitlesRemote(
+                        rawTitles = batch.map { it.second },
+                        config = config,
+                    )
+                    applyPurifiedBatch(generation, batch, purifiedByRaw)
+                }
+            }
+        }
+    }
+
+    private fun applyPurifiedBatch(
+        generation: Long,
+        batch: List<Pair<String, String>>,
+        purifiedByRaw: Map<String, String>,
+    ) {
+        if (generation != searchGeneration || !latestAiConfig.searchTitlePurifyEnabled || purifiedByRaw.isEmpty()) {
+            return
+        }
+        _uiState.update { state ->
+            val updated = state.purifiedTitles.toMutableMap()
+            var changed = false
+            for ((key, rawTitle) in batch) {
+                val cleaned = purifiedByRaw[rawTitle] ?: continue
+                if (updated[key] != cleaned) {
+                    updated[key] = cleaned
+                    changed = true
+                }
+            }
+            if (changed) state.copy(purifiedTitles = updated) else state
         }
     }
 
@@ -109,8 +251,18 @@ class SearchViewModel @Inject constructor(
         _uiState.update { it.copy(keyword = newKeyword) }
     }
 
+    fun pauseSearch() {
+        _searchPaused.value = true
+    }
+
+    fun resumeSearch() {
+        _searchPaused.value = false
+    }
+
     fun exitSearchResult() {
+        _searchPaused.value = false
         searchJob?.cancel()
+        resetPurifyQueue()
         _uiState.update { it.copy(hasSearched = false, isSearching = false) }
     }
 
@@ -158,6 +310,9 @@ class SearchViewModel @Inject constructor(
         }
 
         // 立即同步更新内存 UI 状态（去重前置，保留最多 20 条）
+        val generation = ++searchGeneration
+        resetPurifyQueue()
+
         _uiState.update { state ->
             val newHistory = (listOf(kw) + state.history.filter { it != kw }).take(20)
             state.copy(
@@ -165,16 +320,18 @@ class SearchViewModel @Inject constructor(
                 hasSearched = true,
                 isSearching = true,
                 results = emptyList(),
+                purifiedTitles = emptyMap(),
                 selectedSiteKey = null,
                 searchTargetSiteKey = siteKey,
                 history = newHistory,
             )
         }
 
+        _searchPaused.value = false
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             val seenKeys = HashSet<String>()
-            repository.searchAll(kw, siteKey).collect { newVods ->
+            repository.searchAll(kw, siteKey, _searchPaused.asStateFlow()).collect { newVods ->
                 val uniqueVods = ArrayList<Vod>(newVods.size)
                 for (vod in newVods) {
                     val key = "${vod.siteKey}_${vod.vodId}"
@@ -183,12 +340,44 @@ class SearchViewModel @Inject constructor(
                     }
                 }
                 if (uniqueVods.isNotEmpty()) {
-                    _uiState.update { state ->
-                        state.copy(results = state.results + uniqueVods)
+                    val aiConfig = latestAiConfig
+                    if (aiConfig.searchTitlePurifyEnabled) {
+                        val previewBatch = LinkedHashMap<String, String>(uniqueVods.size)
+                        val remoteMisses = mutableListOf<Pair<String, String>>()
+                        for (vod in uniqueVods) {
+                            val key = "${vod.siteKey}_${vod.vodId}"
+                            val (preview, hit) = titlePurificationService.previewSearchTitle(vod.vodName, aiConfig)
+                            previewBatch[key] = preview
+                            if (!hit && aiConfig.hasRemoteModel) {
+                                remoteMisses.add(key to vod.vodName)
+                            }
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                results = state.results + uniqueVods,
+                                purifiedTitles = state.purifiedTitles + previewBatch,
+                            )
+                        }
+                        if (remoteMisses.isNotEmpty()) {
+                            val shouldFlushNow = synchronized(pendingPurifyLock) {
+                                pendingPurifyItems.addAll(remoteMisses)
+                                pendingPurifyItems.size >= TitlePurificationService.SEARCH_BATCH_SIZE
+                            }
+                            schedulePendingPurify(generation, aiConfig, flushNow = shouldFlushNow)
+                        }
+                    } else {
+                        _uiState.update { state ->
+                            state.copy(results = state.results + uniqueVods)
+                        }
                     }
                 }
             }
             _uiState.update { it.copy(isSearching = false) }
+            val aiConfig = latestAiConfig
+            val hasPending = synchronized(pendingPurifyLock) { pendingPurifyItems.isNotEmpty() }
+            if (hasPending && aiConfig.searchTitlePurifyEnabled && aiConfig.hasRemoteModel) {
+                schedulePendingPurify(generation, aiConfig, flushNow = true)
+            }
         }
     }
 

@@ -86,7 +86,9 @@ class HttpEofRecoveryDataSource(private val upstream: DataSource) : DataSource {
                 Timber.w(error, "HttpEofRecoveryDataSource: 打开数据流失败，重试连接 (%d/%d)...", attempt, MAX_OPEN_RETRIES)
                 try {
                     upstream.close()
-                } catch (_: IOException) {}
+                } catch (closeError: IOException) {
+                    Timber.d(closeError, "HttpEofRecoveryDataSource: 关闭旧连接时忽略异常")
+                }
                 try {
                     Thread.sleep(100L * attempt)
                 } catch (_: InterruptedException) {
@@ -150,7 +152,9 @@ class HttpEofRecoveryDataSource(private val upstream: DataSource) : DataSource {
     private fun reconnectAtCurrentPosition() {
         try {
             upstream.close()
-        } catch (_: IOException) {}
+        } catch (closeError: IOException) {
+            Timber.d(closeError, "HttpEofRecoveryDataSource: 关闭旧连接时忽略异常")
+        }
 
         val currentSpec = dataSpec ?: return
         val remaining: Long = if (currentSpec.length == UNSET_LENGTH) {

@@ -2,18 +2,24 @@ package com.mewbox.tv.ui.archive
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.bean.BookEntity
 import com.mewbox.tv.bean.ReadingRecordEntity
 import com.mewbox.tv.bean.WatchRecordEntity
 import com.mewbox.tv.domain.archive.ArchiveRepository
+import com.mewbox.tv.domain.archive.DoubanWatchSyncResult
+import com.mewbox.tv.domain.archive.DoubanWatchSyncer
 import com.mewbox.tv.domain.book.BookRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
 
 enum class ArchiveStatusFilter(val label: String) {
@@ -39,6 +45,14 @@ data class ArchiveCounts(
     }
 }
 
+data class DoubanSyncUiState(
+    val isSyncing: Boolean = false,
+    val phaseLabel: String = "",
+    val fetchedInPhase: Int = 0,
+    val totalInPhase: Int = 0,
+    val totalFetched: Int = 0,
+)
+
 data class MediaArchiveUiState(
     val watchRecords: List<WatchRecordEntity> = emptyList(),
     val readingRecords: List<ReadingRecordEntity> = emptyList(),
@@ -49,6 +63,8 @@ data class MediaArchiveUiState(
     val readingSort: ArchiveSortMode = ArchiveSortMode.Time,
     val watchCounts: ArchiveCounts = ArchiveCounts(),
     val readingCounts: ArchiveCounts = ArchiveCounts(),
+    val doubanUid: String = "",
+    val doubanSync: DoubanSyncUiState = DoubanSyncUiState(),
     val message: String? = null,
 ) {
     val filteredWatchRecords: List<WatchRecordEntity>
@@ -90,6 +106,8 @@ data class MediaArchiveUiState(
 class MediaArchiveViewModel @Inject constructor(
     private val archiveRepository: ArchiveRepository,
     bookRepository: BookRepository,
+    private val settingsRepository: SettingsRepository,
+    private val doubanWatchSyncer: DoubanWatchSyncer,
 ) : ViewModel() {
 
     private val watchFilterFlow = MutableStateFlow(ArchiveStatusFilter.All)
@@ -97,6 +115,8 @@ class MediaArchiveViewModel @Inject constructor(
     private val watchSortFlow = MutableStateFlow(ArchiveSortMode.Time)
     private val readingSortFlow = MutableStateFlow(ArchiveSortMode.Time)
     private val messageFlow = MutableStateFlow<String?>(null)
+    private val doubanSyncFlow = MutableStateFlow(DoubanSyncUiState())
+    private var doubanSyncJob: Job? = null
 
     private data class ArchiveControls(
         val watchFilter: ArchiveStatusFilter,
@@ -104,6 +124,11 @@ class MediaArchiveViewModel @Inject constructor(
         val watchSort: ArchiveSortMode,
         val readingSort: ArchiveSortMode,
         val message: String?,
+    )
+
+    private data class DoubanSnapshot(
+        val uid: String,
+        val sync: DoubanSyncUiState,
     )
 
     private val controlsFlow = combine(
@@ -122,12 +147,20 @@ class MediaArchiveViewModel @Inject constructor(
         )
     }
 
+    private val doubanSnapshotFlow = combine(
+        settingsRepository.doubanUidFlow,
+        doubanSyncFlow,
+    ) { uid, sync ->
+        DoubanSnapshot(uid = uid, sync = sync)
+    }
+
     val uiState: StateFlow<MediaArchiveUiState> = combine(
         archiveRepository.observeWatchRecords(),
         archiveRepository.observeReadingRecords(),
         bookRepository.observeBooks(),
         controlsFlow,
-    ) { watches, readings, books, controls ->
+        doubanSnapshotFlow,
+    ) { watches, readings, books, controls, douban ->
         val bookByHash = LinkedHashMap<String, BookEntity>(books.size)
         for (book in books) {
             if (book.contentHash.isNotBlank() && !bookByHash.containsKey(book.contentHash)) {
@@ -144,6 +177,8 @@ class MediaArchiveViewModel @Inject constructor(
             readingSort = controls.readingSort,
             watchCounts = computeCounts(watches) { it.status == WatchRecordEntity.STATUS_WATCHED },
             readingCounts = computeCounts(readings) { it.status == ReadingRecordEntity.STATUS_FINISHED },
+            doubanUid = douban.uid,
+            doubanSync = douban.sync,
             message = controls.message,
         )
     }.stateIn(
@@ -250,8 +285,76 @@ class MediaArchiveViewModel @Inject constructor(
         }
     }
 
+    fun startDoubanSync(explicitUid: String? = null) {
+        if (doubanSyncJob?.isActive == true) return
+        val uid = (explicitUid ?: uiState.value.doubanUid).trim()
+        if (uid.isEmpty()) return
+
+        doubanSyncFlow.value = DoubanSyncUiState(isSyncing = true, phaseLabel = "看过")
+        doubanSyncJob = viewModelScope.launch {
+            try {
+                val result = doubanWatchSyncer.sync(uid) { progress ->
+                    doubanSyncFlow.value = DoubanSyncUiState(
+                        isSyncing = true,
+                        phaseLabel = progress.phase.label,
+                        fetchedInPhase = progress.fetchedInPhase,
+                        totalInPhase = progress.totalInPhase,
+                        totalFetched = progress.totalFetched,
+                    )
+                }
+                messageFlow.value = formatDoubanSyncSummary(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "豆瓣观影同步失败")
+                messageFlow.value = e.message?.takeIf { it.isNotBlank() } ?: "豆瓣同步失败，请稍后重试"
+            } finally {
+                doubanSyncFlow.value = DoubanSyncUiState()
+                doubanSyncJob = null
+            }
+        }
+    }
+
+    fun saveDoubanUidAndSync(uid: String) {
+        viewModelScope.launch {
+            settingsRepository.setDoubanUid(uid)
+            if (uid.isNotBlank()) {
+                startDoubanSync(uid)
+            } else {
+                messageFlow.value = "已清除豆瓣 uid"
+            }
+        }
+    }
+
+    fun cancelDoubanSync() {
+        val job = doubanSyncJob ?: return
+        if (job.isActive) {
+            job.cancel()
+            doubanSyncFlow.value = DoubanSyncUiState()
+            doubanSyncJob = null
+            messageFlow.value = "已取消豆瓣同步"
+        }
+    }
+
     fun consumeMessage() {
         messageFlow.value = null
+    }
+
+    private fun formatDoubanSyncSummary(result: DoubanWatchSyncResult): String {
+        if (result.totalFetched == 0) {
+            return "豆瓣暂无看过或在看记录"
+        }
+        val suffix = if (result.reachedPageLimit) "（已达单次上限）" else ""
+        return when {
+            result.addedCount > 0 && result.updatedCount > 0 ->
+                "同步完成：新增 ${result.addedCount} 条，更新 ${result.updatedCount} 条$suffix"
+            result.addedCount > 0 ->
+                "同步完成：新增 ${result.addedCount} 条$suffix"
+            result.updatedCount > 0 ->
+                "同步完成：更新 ${result.updatedCount} 条$suffix"
+            else ->
+                "已是最新，共核对 ${result.totalFetched} 条豆瓣记录$suffix"
+        }
     }
 
     private inline fun <T> computeCounts(

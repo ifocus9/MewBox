@@ -6,6 +6,7 @@ import com.mewbox.tv.api.tmdb.bean.TmdbDetail
 import com.mewbox.tv.api.tmdb.bean.TmdbMedia
 import com.mewbox.tv.api.tmdb.bean.TmdbResult
 import com.mewbox.tv.api.tmdb.bean.TmdbSeasonDetail
+import com.mewbox.tv.api.tmdb.bean.TmdbSeasonSummary
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -214,5 +215,49 @@ class TmdbClientTest {
         val err = TmdbHttpException(404, "HTTP 404: not found")
         assertEquals(404, err.statusCode)
         assertTrue(err.message.orEmpty().contains("404"))
+    }
+
+    @Test
+    fun testSelectableSeasonsOrderingAndLabels() {
+        val tv = TmdbDetail(
+            id = 9001,
+            rawMediaType = "tv",
+            name = "喜人奇妙夜",
+            posterPath = "/main.jpg",
+            seasons = listOf(
+                TmdbSeasonSummary(id = 0, seasonNumber = 0, name = "Specials", episodeCount = 274),
+                TmdbSeasonSummary(id = 3, seasonNumber = 3, name = "Season 3", episodeCount = 10, posterPath = "/s3.jpg"),
+                TmdbSeasonSummary(id = 1, seasonNumber = 1, name = "第 1 季", episodeCount = 23),
+                TmdbSeasonSummary(id = 2, seasonNumber = 2, name = "奇妙夜之夏", episodeCount = 23),
+            ),
+        )
+
+        val selectable = tv.selectableSeasons()
+        assertEquals(listOf(1, 2, 3, 0), selectable.map { it.seasonNumber })
+        assertEquals("第 1 季", selectable[0].displayName)
+        assertEquals("第 1 季 · 共 23 集", selectable[0].subtitleText)
+        assertEquals("奇妙夜之夏", selectable[1].displayName)
+        assertEquals("第 2 季 · 共 23 集", selectable[1].subtitleText)
+        assertEquals("第 3 季", selectable[2].displayName)
+        assertEquals("第 3 季 · 共 10 集", selectable[2].subtitleText)
+        assertEquals("特别篇", selectable[3].displayName)
+        assertEquals("特别篇 · 共 274 集", selectable[3].subtitleText)
+        assertEquals("/s3.jpg", tv.effectivePosterPath(3))
+        assertEquals("/main.jpg", tv.effectivePosterPath(1))
+        assertEquals("/main.jpg", tv.effectivePosterPath(null))
+
+        val singleWithEmptySpecial = TmdbDetail(
+            id = 9002,
+            rawMediaType = "tv",
+            name = "单季剧",
+            seasons = listOf(
+                TmdbSeasonSummary(id = 0, seasonNumber = 0, name = "Specials", episodeCount = 0),
+                TmdbSeasonSummary(id = 1, seasonNumber = 1, name = "Season 1", episodeCount = 12),
+            ),
+        )
+        assertEquals(listOf(1), singleWithEmptySpecial.selectableSeasons().map { it.seasonNumber })
+
+        val movie = TmdbDetail(id = 9003, rawMediaType = "movie", title = "电影")
+        assertTrue(movie.selectableSeasons().isEmpty())
     }
 }

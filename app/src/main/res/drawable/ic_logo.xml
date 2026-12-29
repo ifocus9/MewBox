@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="60"
+    android:viewportHeight="60">
+
+    <!-- 珊瑚橙到绯红渐变光锥 -->
+    <path android:pathData="M 11.50,26.80 L 48.90,8.60 C 50.70,7.72 52.60,9.05 52.95,11.00 C 55.05,23.20 55.05,36.80 52.95,49.00 C 52.60,50.95 50.70,52.28 48.90,51.40 L 11.50,33.20 C 9.90,32.42 9.90,27.58 11.50,26.80 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54.5"
+                android:endY="30"
+                android:startX="10.5"
+                android:startY="30"
+                android:type="linear">
+                <item android:color="#F5FF7A1A" android:offset="0.0" />
+                <item android:color="#E6FF2D55" android:offset="0.5" />
+                <item android:color="#3DFF2D55" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 中心高能柔白光轴 -->
+    <path
+        android:fillColor="#7AFFFFFF"
+        android:pathData="M 11.90,28.20 L 50.30,17.60 C 51.80,17.18 53.00,18.30 53.20,19.85 C 54.20,26.55 54.20,33.45 53.20,40.15 C 53.00,41.70 51.80,42.82 50.30,42.40 L 11.90,31.80 C 10.70,31.45 10.70,28.55 11.90,28.20 Z" />
+
+    <!-- 右侧弧形银幕条 -->
+    <path android:pathData="M 50.60,9.20 C 51.15,8.10 52.60,8.15 53.12,9.30 C 56.65,22.60 56.65,37.40 53.12,50.70 C 52.60,51.85 51.15,51.90 50.60,50.80 C 53.60,37.20 53.60,22.80 50.60,9.20 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="53.5"
+                android:endY="51.9"
+                android:startX="53.5"
+                android:startY="8.1"
+                android:type="linear">
+                <item android:color="#FFFF7A1A" android:offset="0.0" />
+                <item android:color="#FFFF2D55" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 左侧绯红光珠外圈与白心 -->
+    <path
+        android:fillColor="#FFFF2D55"
+        android:pathData="M 3.80,30.00 A 5.20,5.20 0 1 0 14.20,30.00 A 5.20,5.20 0 1 0 3.80,30.00 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 6.70,30.00 A 2.30,2.30 0 1 0 11.30,30.00 A 2.30,2.30 0 1 0 6.70,30.00 Z" />
+</vector>

@@ -126,7 +126,11 @@ internal class NodeProcessManager(context: Context) {
 
         val next = NodeConnection(generation)
         connection = next
-        next.bound = context.bindService(intent, next, Context.BIND_AUTO_CREATE)
+        next.bound = context.bindService(
+            intent,
+            next,
+            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+        )
         if (!next.bound) throw IOException("Unable to bind Node service")
 
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(START_TIMEOUT_SECONDS)
@@ -196,8 +200,32 @@ internal class NodeProcessManager(context: Context) {
                 nodePid = incomingPid
                 nodeVersion = opt["version"]?.jsonPrimitive?.content.orEmpty()
                 nodeArch = opt["arch"]?.jsonPrimitive?.content.orEmpty()
+                current.binder?.let { syncRuntimeInfoToRemote(it, resolvedAddress, nodeVersion, nodeArch) }
                 startLatch?.countDown()
             }
+        }
+    }
+
+    private fun syncRuntimeInfoToRemote(
+        service: IBinder,
+        addr: String,
+        version: String,
+        arch: String,
+    ) {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(NodeService.BINDER_DESCRIPTOR)
+            data.writeString(addr)
+            data.writeString(version)
+            data.writeString(arch)
+            if (service.transact(NodeService.TRANSACTION_SYNC_RUNTIME_INFO, data, reply, 0)) {
+                reply.readException()
+            }
+        } catch (_: Exception) {
+        } finally {
+            reply.recycle()
+            data.recycle()
         }
     }
 
@@ -250,6 +278,10 @@ internal class NodeProcessManager(context: Context) {
                 service?.linkToDeath(this, 0)
                 if (service != null) {
                     queryRemoteState(service)
+                    val currentAddr = address
+                    if (!currentAddr.isNullOrBlank()) {
+                        syncRuntimeInfoToRemote(service, currentAddr, nodeVersion, nodeArch)
+                    }
                 }
             } catch (_: RemoteException) {
                 stopped.countDown()

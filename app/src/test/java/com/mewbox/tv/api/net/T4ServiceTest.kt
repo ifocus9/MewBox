@@ -71,6 +71,10 @@ class T4ServiceTest {
             job.cancel()
             job.join()
             assertTrue(job.isCancelled)
+            val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1_000)
+            while (client.dispatcher.runningCallsCount() > 0 && System.nanoTime() < deadlineNs) {
+                delay(10)
+            }
             assertEquals(0, client.dispatcher.runningCallsCount())
         } finally {
             server.shutdown()

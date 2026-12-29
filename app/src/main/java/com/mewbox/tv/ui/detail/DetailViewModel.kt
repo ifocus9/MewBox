@@ -1,12 +1,13 @@
 package com.mewbox.tv.ui.detail
 
-import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.tmdb.TmdbClient
+import com.mewbox.tv.api.tmdb.bean.TmdbDetail
 import com.mewbox.tv.api.tmdb.bean.TmdbMedia
+import com.mewbox.tv.bean.AiConfig
 import com.mewbox.tv.bean.Episode
 import com.mewbox.tv.bean.Flag
 import com.mewbox.tv.bean.History
@@ -14,13 +15,13 @@ import com.mewbox.tv.bean.PlayUrl
 import com.mewbox.tv.bean.Site
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.domain.SiteRepository
+import com.mewbox.tv.domain.ai.TitlePurificationService
 import com.mewbox.tv.domain.archive.ArchiveRepository
 import com.mewbox.tv.player.PlaybackState
 import com.mewbox.tv.player.PlayerTrack
 import com.mewbox.tv.player.Players
 import com.mewbox.tv.util.AppToast
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,7 +39,7 @@ class DetailViewModel @Inject constructor(
     private val tmdbCoordinator: DetailTmdbCoordinator,
     private val sourceCoordinator: DetailSourceCoordinator,
     private val settingsRepository: SettingsRepository,
-    @ApplicationContext private val appContext: Context,
+    private val titlePurificationService: TitlePurificationService,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -68,10 +69,10 @@ class DetailViewModel @Inject constructor(
 
     private var detailJob: Job? = null
     private var playJob: Job? = null
+    private var episodePurifyJob: Job? = null
+    private var latestAiConfig: AiConfig = AiConfig()
 
     private val posterFallbackHelper = DetailPosterFallbackHelper(
-        scope = viewModelScope,
-        appContext = appContext,
         uiState = _uiState,
         getFallbackSiteKey = { currentSiteKey },
         playbackTracker = playbackTracker,
@@ -89,7 +90,7 @@ class DetailViewModel @Inject constructor(
         archiveRepository = archiveRepository,
         playbackTracker = playbackTracker,
         uiState = _uiState,
-        onPosterUpdated = { posterFallbackHelper.applyTmdbPosterFallbackIfNeeded() },
+        onPosterUpdated = { posterFallbackHelper.applyTmdbPosterIfMatched() },
     )
 
     init {
@@ -101,8 +102,19 @@ class DetailViewModel @Inject constructor(
 
     private fun observeCompactPreference() {
         viewModelScope.launch {
-            settingsRepository.compactEpisodeTitleFlow.collect { compact ->
-                _uiState.update { if (it.isCompactEpisodeTitle == compact) it else it.copy(isCompactEpisodeTitle = compact) }
+            titlePurificationService.configFlow.collect { config ->
+                val prev = latestAiConfig
+                latestAiConfig = config
+                val enabledChanged = _uiState.value.isCompactEpisodeTitle != config.episodePurifyEnabled
+                val paramsChanged = prev.keepResourceSize != config.keepResourceSize ||
+                    prev.modelFingerprint != config.modelFingerprint ||
+                    prev.hasRemoteModel != config.hasRemoteModel
+                if (enabledChanged) {
+                    _uiState.update { it.copy(isCompactEpisodeTitle = config.episodePurifyEnabled) }
+                }
+                if (enabledChanged || paramsChanged) {
+                    refreshEpisodeDisplayNames()
+                }
             }
         }
     }
@@ -123,8 +135,54 @@ class DetailViewModel @Inject constructor(
 
     fun toggleEpisodeCompact() {
         val next = !_uiState.value.isCompactEpisodeTitle
+        latestAiConfig = latestAiConfig.copy(episodePurifyEnabled = next)
         _uiState.update { it.copy(isCompactEpisodeTitle = next) }
-        viewModelScope.launch { settingsRepository.setCompactEpisodeTitle(next) }
+        refreshEpisodeDisplayNames()
+        viewModelScope.launch {
+            titlePurificationService.setEpisodePurifyEnabled(next)
+            settingsRepository.setCompactEpisodeTitle(next)
+        }
+    }
+
+    private fun refreshEpisodeDisplayNames() {
+        episodePurifyJob?.cancel()
+        val snapshot = _uiState.value
+        val flag = snapshot.selectedFlag
+        val episodes = flag?.episodes.orEmpty()
+        if (flag == null || episodes.isEmpty() || !snapshot.isCompactEpisodeTitle) {
+            if (snapshot.episodeDisplayNames.isNotEmpty()) {
+                _uiState.update { it.copy(episodeDisplayNames = emptyList()) }
+            }
+            return
+        }
+        val rawNames = episodes.map { it.name }
+        val config = latestAiConfig.copy(episodePurifyEnabled = true)
+        val (preview, cacheHit) = titlePurificationService.previewEpisodes(rawNames, config)
+        _uiState.update { it.copy(episodeDisplayNames = preview) }
+        if (cacheHit || !config.hasRemoteModel) return
+
+        val targetFlagName = flag.flag
+        val vodName = snapshot.vod?.vodName.orEmpty()
+        episodePurifyJob = viewModelScope.launch {
+            val purified = titlePurificationService.purifyEpisodesRemote(
+                vodName = vodName,
+                flagName = targetFlagName,
+                rawNames = rawNames,
+                config = config,
+                onPartialUpdate = { partial ->
+                    _uiState.update { cur ->
+                        if (cur.isCompactEpisodeTitle && cur.selectedFlag?.flag == targetFlagName && partial.size == cur.selectedFlag.episodes.size) {
+                            cur.copy(episodeDisplayNames = partial)
+                        } else cur
+                    }
+                },
+            )
+            _uiState.update { cur ->
+                if (cur.isCompactEpisodeTitle && cur.selectedFlag?.flag == targetFlagName && purified.size == cur.selectedFlag.episodes.size) {
+                    cur.copy(episodeDisplayNames = purified)
+                } else cur
+            }
+        }
     }
 
     fun toggleTmdbEpisodeCards() {
@@ -171,7 +229,6 @@ class DetailViewModel @Inject constructor(
         detailJob?.cancel()
         playJob?.cancel()
         tmdbBridge.resetSeasonState()
-        posterFallbackHelper.reset()
         playUrlPrefetcher.cancelPrefetch()
         playbackTracker.clearSession()
         playUrlPrefetcher.resetMetadata()
@@ -248,6 +305,8 @@ class DetailViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false, isResolvingPlay = false, error = errorMsg) }
                 return@launch
             }
+            // 检查历史记录以恢复进度与已回填的高清海报
+            val history = repository.getHistory(site.key, rawVod.vodId)
             val vod = rawVod.copy(
                 vodName = if (
                     fallbackVodName.isNotBlank() &&
@@ -261,11 +320,9 @@ class DetailViewModel @Inject constructor(
                 } else {
                     rawVod.vodName
                 },
-                vodPic = rawVod.vodPic.ifBlank { initialVodPic },
+                vodPic = history?.vodPic?.takeIf { it.isNotBlank() } ?: rawVod.vodPic.ifBlank { initialVodPic },
             )
 
-            // 检查历史记录以恢复进度
-            val history = repository.getHistory(site.key, vod.vodId)
             val matchedFlag = vod.playFlags.firstOrNull { it.flag == history?.vodFlag }
                 ?: vod.playFlags.firstOrNull()
             val matchedEp = if (history != null && matchedFlag != null) {
@@ -289,8 +346,9 @@ class DetailViewModel @Inject constructor(
                     ending = history?.ending ?: 0L,
                 )
             }
-            posterFallbackHelper.onVodPosterReady(vod.vodPic)
+            posterFallbackHelper.applyTmdbPosterIfMatched()
             tmdbBridge.refreshTmdbSeasonEpisodesIfNeeded()
+            refreshEpisodeDisplayNames()
 
             // 加载该视频历史保存的字幕、音轨、视轨用户偏好并注入播放器
             val currentConfigId = repository.getActiveConfigId().also { activeConfigId = it }
@@ -351,7 +409,8 @@ class DetailViewModel @Inject constructor(
                         autoSearchMessage = null,
                     )
                 }
-                posterFallbackHelper.onVodPosterReady(resolvedVod.vodPic)
+                posterFallbackHelper.applyTmdbPosterIfMatched()
+                refreshEpisodeDisplayNames()
                 // 仅当之前未成功启动 TMDB 流程且无详情时才补充启动，避免采集站脏标题推翻豆瓣权威名
                 if (!tmdbBridge.hasStartedOrLoaded()) {
                     tmdbBridge.startTmdbLoad(vodName.ifBlank { validVod.vodName })
@@ -679,6 +738,7 @@ class DetailViewModel @Inject constructor(
             )
         }
         tmdbBridge.refreshTmdbSeasonEpisodesIfNeeded()
+        refreshEpisodeDisplayNames()
         if (shouldPlay) {
             playEpisode(flag, targetEp, currentPosition)
         } else {
@@ -768,7 +828,14 @@ class DetailViewModel @Inject constructor(
 
     fun searchTmdb(query: String) = tmdbBridge.searchTmdb(query)
 
-    fun applyTmdbMatch(media: TmdbMedia) = tmdbBridge.applyTmdbMatch(media)
+    fun selectTmdbCandidate(media: TmdbMedia) = tmdbBridge.selectTmdbCandidate(media)
+
+    fun openCurrentTmdbSeasonPicker() = tmdbBridge.openCurrentTmdbSeasonPicker()
+
+    fun backToTmdbSearch() = tmdbBridge.backToTmdbSearch()
+
+    fun confirmTmdbSeason(detail: TmdbDetail, seasonNumber: Int?) =
+        tmdbBridge.confirmTmdbSeason(detail, seasonNumber)
 
     fun setOpening() {
         val duration = players.state.value.duration
@@ -902,7 +969,6 @@ class DetailViewModel @Inject constructor(
         detailJob?.cancel()
         playJob?.cancel()
         tmdbBridge.cancelAll()
-        posterFallbackHelper.reset()
         playUrlPrefetcher.cancelPrefetch()
         sourceCoordinator.cancelAll()
         playbackTracker.handleCleared(_uiState.value.opening, _uiState.value.ending)

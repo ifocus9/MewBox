@@ -76,12 +76,21 @@ fun SearchResultPage(
         listOf(allItem) + siteItems
     }
 
-    // 过滤右侧展示的视频列表
-    val displayedVods = remember(state.results, state.selectedSiteKey) {
-        if (state.selectedSiteKey == null) {
+    // 过滤右侧展示的视频列表，并应用净化后的标题（不改动原始 siteKey / vodId）
+    val displayedVods = remember(state.results, state.selectedSiteKey, state.purifiedTitles) {
+        val filtered = if (state.selectedSiteKey == null) {
             state.results
         } else {
             state.results.filter { it.siteKey == state.selectedSiteKey }
+        }
+        if (state.purifiedTitles.isEmpty()) {
+            filtered
+        } else {
+            filtered.map { vod ->
+                val key = "${vod.siteKey}_${vod.vodId}"
+                val purified = state.purifiedTitles[key]
+                if (purified != null && purified != vod.vodName) vod.copy(vodName = purified) else vod
+            }
         }
     }
 

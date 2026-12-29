@@ -48,6 +48,9 @@ class SettingsRepository internal constructor(
     /** 详情页 TMDB 剧照选集卡片（✨ 开关）：全局记忆，默认开启。 */
     private val tmdbEpisodeCardsKey = booleanPreferencesKey("tmdb_episode_cards")
 
+    /** 播放中切换后台时自动进入系统画中画小窗，默认开启。 */
+    private val autoPipKey = booleanPreferencesKey("auto_pip_enabled")
+
     private val json = Json { ignoreUnknownKeys = true }
 
     @Volatile
@@ -71,6 +74,7 @@ class SettingsRepository internal constructor(
     val appModeFlow: Flow<AppMode> = store.data.map { AppMode.fromStorage(it[appModeKey]) }
     val compactEpisodeTitleFlow: Flow<Boolean> = store.data.map { it[compactEpisodeKey] ?: false }
     val tmdbEpisodeCardsFlow: Flow<Boolean> = store.data.map { it[tmdbEpisodeCardsKey] ?: true }
+    val autoPipEnabledFlow: Flow<Boolean> = store.data.map { it[autoPipKey] ?: true }
     val searchHistoryFlow: Flow<List<String>> = store.data.map { prefs ->
         parseSearchHistory(prefs[searchHistoryKey].orEmpty())
     }
@@ -97,6 +101,10 @@ class SettingsRepository internal constructor(
     var currentAppMode: AppMode = AppMode.Video
         private set
 
+    @Volatile
+    var autoPipEnabled: Boolean = true
+        private set
+
     private fun parseSearchHistory(raw: String): List<String> {
         if (raw.isBlank()) return emptyList()
         return runCatching {
@@ -115,6 +123,7 @@ class SettingsRepository internal constructor(
         currentThemeMode = ThemeMode.fromStorage(prefs[themeModeKey])
         currentThemeColorArgb = ThemeColor.fromStorage(prefs[themeColorKey])
         currentAppMode = AppMode.fromStorage(prefs[appModeKey])
+        autoPipEnabled = prefs[autoPipKey] ?: true
         searchHistory = parseSearchHistory(prefs[searchHistoryKey].orEmpty())
         // 容错处理：若残留废弃的 10.0.2.2 模拟器旧映射，自动清除，优先使用 App 本地内置 Node.js 服务
         if (saved == "10.0.2.2") {
@@ -183,6 +192,11 @@ class SettingsRepository internal constructor(
     suspend fun setAppMode(mode: AppMode) {
         currentAppMode = mode
         store.edit { it[appModeKey] = mode.storageValue }
+    }
+
+    suspend fun setAutoPipEnabled(enabled: Boolean) {
+        autoPipEnabled = enabled
+        store.edit { it[autoPipKey] = enabled }
     }
 
     suspend fun addSearchHistory(keyword: String) {

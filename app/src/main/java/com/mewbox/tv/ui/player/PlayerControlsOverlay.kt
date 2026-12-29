@@ -26,11 +26,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
@@ -196,6 +199,11 @@ internal fun PlayerControlsOverlay(
     onOpenMoreDrawer: () -> Unit,
     onProgressDraggingChanged: (Boolean) -> Unit,
     onInteraction: () -> Unit,
+    showCastButton: Boolean = false,
+    isCasting: Boolean = false,
+    onOpenCastDrawer: () -> Unit = {},
+    showPipButton: Boolean = false,
+    onEnterPip: () -> Unit = {},
 ) {
     val insets = rememberPlayerSafeInsets()
     val showEpisodeControls = hasPrevEpisode || hasNextEpisode
@@ -243,6 +251,17 @@ internal fun PlayerControlsOverlay(
                 videoHeight = playerState.videoHeight,
                 insets = insets,
                 onBack = onBack,
+                showCastButton = showCastButton,
+                isCasting = isCasting,
+                onOpenCastDrawer = {
+                    onInteraction()
+                    onOpenCastDrawer()
+                },
+                showPipButton = showPipButton,
+                onEnterPip = {
+                    onInteraction()
+                    onEnterPip()
+                },
             )
         }
 
@@ -357,6 +376,11 @@ private fun PlayerTopBar(
     videoHeight: Int,
     insets: PlayerSafeInsets,
     onBack: () -> Unit,
+    showCastButton: Boolean = false,
+    isCasting: Boolean = false,
+    onOpenCastDrawer: () -> Unit = {},
+    showPipButton: Boolean = false,
+    onEnterPip: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val resolutionBadge = remember(videoWidth, videoHeight) {
@@ -420,6 +444,36 @@ private fun PlayerTopBar(
                         textColor = Color.White.copy(alpha = 0.92f),
                     )
                 }
+            }
+
+            if (showCastButton) {
+                IconButton(
+                    onClick = onOpenCastDrawer,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                        contentDescription = if (isCasting) "投屏控制" else "DLNA 投屏",
+                        tint = if (isCasting) MewBoxTheme.colors.panelAccent else Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+
+            if (showPipButton) {
+                IconButton(
+                    onClick = onEnterPip,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PictureInPictureAlt,
+                        contentDescription = "小窗播放",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
             }
 
             PlayerBatteryTimeIndicator()
@@ -801,7 +855,7 @@ private fun BottomCircleIconButton(
 }
 
 @Composable
-private fun BottomCapsuleButton(
+internal fun BottomCapsuleButton(
     text: String,
     isHighlighted: Boolean = false,
     onClick: () -> Unit,

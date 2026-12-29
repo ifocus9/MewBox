@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 27.10,54.00 A 5.40,5.40 0 1 0 37.90,54.00 A 5.40,5.40 0 1 0 27.10,54.00 Z M 41.50,50.91 C 41.50,49.99 42.03,49.15 42.86,48.75 L 68.04,36.60 C 71.49,34.93 75.50,37.45 75.50,41.28 L 75.50,66.72 C 75.50,70.55 71.49,73.07 68.04,71.40 L 42.86,59.25 C 42.03,58.85 41.50,58.01 41.50,57.09 Z" />
+</vector>

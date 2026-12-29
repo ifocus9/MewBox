@@ -6,7 +6,6 @@ import android.os.Looper
 import com.mewbox.tv.util.AppToast
 import com.mewbox.tv.api.parser.ResultParser
 import com.mewbox.tv.bean.WebOptions
-import com.mewbox.tv.ui.web.WebActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,8 +43,9 @@ import javax.inject.Singleton
 class LocalMessageBridge @Inject constructor(
     @ApplicationContext private val context: Context,
     private val webResourceGateway: WebResourceGateway,
+    private val webNavigator: InternalWebNavigator = InternalWebNavigator.NoOp,
 ) {
-    constructor(context: Context) : this(context, WebResourceGateway(okhttp3.OkHttpClient()))
+    constructor(context: Context) : this(context, WebResourceGateway(okhttp3.OkHttpClient()), InternalWebNavigator.NoOp)
     companion object {
         const val DEFAULT_PORT = 9977
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -80,7 +80,7 @@ class LocalMessageBridge @Inject constructor(
 
     @Synchronized
     fun start(preferredPort: Int = DEFAULT_PORT): Int {
-        if (serverSocket != null && !serverSocket!!.isClosed) {
+        if (serverSocket?.isClosed == false) {
             return listeningPort
         }
 
@@ -274,7 +274,7 @@ class LocalMessageBridge @Inject constructor(
         }
         Timber.i("收到 messageToDart: 打开内部 Webview -> ${webOptions.url}")
         mainHandler.post {
-            WebActivity.open(context, webOptions)
+            webNavigator.open(webOptions)
         }
     }
 }

@@ -7,10 +7,12 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -25,8 +27,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -34,6 +38,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,9 +47,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Public
@@ -61,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +79,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.bean.WebOptions
@@ -180,12 +192,15 @@ class WebActivity : ComponentActivity() {
                 initialValue = settings.currentThemeColorArgb,
             )
             val darkTheme = themeMode.isDark(isSystemInDarkTheme())
-            LaunchedEffect(darkTheme) {
-                applySystemBars(darkTheme)
+            var isFullscreen by rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(darkTheme, isFullscreen) {
+                applySystemBars(darkTheme, isFullscreen)
             }
             MewBoxTheme(darkTheme = darkTheme, accentArgb = themeColorArgb) {
                 WebScreen(
                     options = webOptions,
+                    isFullscreen = isFullscreen,
+                    onFullscreenChange = { isFullscreen = it },
                     onClose = { finish() },
                     onOpenFileChooser = { callback, params ->
                         fileCallback?.onReceiveValue(null)
@@ -209,7 +224,7 @@ class WebActivity : ComponentActivity() {
         }
     }
 
-    private fun applySystemBars(darkTheme: Boolean) {
+    private fun applySystemBars(darkTheme: Boolean, isFullscreen: Boolean = false) {
         val barStyle = if (darkTheme) {
             SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         } else {
@@ -221,6 +236,22 @@ class WebActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
         window.decorView.setBackgroundColor(if (darkTheme) DARK_WINDOW_BG_ARGB else LIGHT_WINDOW_BG_ARGB)
         AppToast.setDarkTheme(darkTheme)
+
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        if (isFullscreen) {
+            insetsController.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.attributes.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        } else {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun isCookieComplete(options: WebOptions, currentUrl: String): Boolean {
@@ -257,6 +288,8 @@ class WebActivity : ComponentActivity() {
 @Composable
 private fun WebScreen(
     options: WebOptions,
+    isFullscreen: Boolean,
+    onFullscreenChange: (Boolean) -> Unit,
     onClose: () -> Unit,
     onOpenFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Unit,
     onWebViewCreated: (WebView) -> Unit,
@@ -270,10 +303,10 @@ private fun WebScreen(
 
     BackHandler {
         val web = webViewInstance
-        if (web != null && web.canGoBack()) {
-            web.goBack()
-        } else {
-            onClose()
+        when {
+            isFullscreen -> onFullscreenChange(false)
+            web != null && web.canGoBack() -> web.goBack()
+            else -> onClose()
         }
     }
 
@@ -284,6 +317,11 @@ private fun WebScreen(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
             // 顶部导航栏
+            AnimatedVisibility(
+                visible = !isFullscreen,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surface,
@@ -382,6 +420,15 @@ private fun WebScreen(
                             )
                         }
 
+                        // 全屏按钮
+                        IconButton(onClick = { onFullscreenChange(true) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fullscreen,
+                                contentDescription = "全屏",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
                         // 关闭按钮
                         IconButton(onClick = onClose) {
                             Icon(
@@ -405,6 +452,7 @@ private fun WebScreen(
                         )
                     }
                 }
+            }
             }
 
             // Webview 核心区域
@@ -520,6 +568,36 @@ private fun WebScreen(
             }
         }
     }
+
+        // 全屏模式下的浮动退出全屏按钮
+        AnimatedVisibility(
+            visible = isFullscreen,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(12.dp),
+        ) {
+            Surface(
+                onClick = { onFullscreenChange(false) },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.65f),
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                shadowElevation = 4.dp,
+            ) {
+                Box(
+                    modifier = Modifier.size(40.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FullscreenExit,
+                        contentDescription = "退出全屏",
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
     }
 
     DisposableEffect(Unit) {

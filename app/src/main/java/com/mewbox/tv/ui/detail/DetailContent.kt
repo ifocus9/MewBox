@@ -39,6 +39,7 @@ fun DetailContent(
     currentEpisode: Episode?,
     isEpisodeReversed: Boolean,
     isCompactEpisodeTitle: Boolean,
+    episodeDisplayNames: List<String> = emptyList(),
     changeSources: List<Vod>,
     isSearchingChangeSources: Boolean = false,
     currentSiteKey: String,
@@ -53,6 +54,7 @@ fun DetailContent(
     quickBackdrop: String? = null,
     quickPoster: String? = null,
     tmdbEpisodesBySeason: Map<Int, List<TmdbEpisode>> = emptyMap(),
+    tmdbSeasonOverride: Int? = null,
     isTmdbEpisodeCardEnabled: Boolean = true,
     onToggleTmdbEpisodeCards: () -> Unit = {},
     onTitleLongClick: (() -> Unit)? = null,
@@ -63,8 +65,8 @@ fun DetailContent(
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val imageHeight = rememberHeroImageHeight()
     val imageHeightPx = with(density) { imageHeight.toPx() }
-    val urls = remember(tmdbDetail, tmdbImageBase, vod.vodPic, quickBackdrop, quickPoster) {
-        detailPosterUrls(vod, tmdbDetail, tmdbImageBase, quickBackdrop, quickPoster)
+    val urls = remember(tmdbDetail, tmdbImageBase, vod.vodPic, quickBackdrop, quickPoster, tmdbSeasonOverride) {
+        detailPosterUrls(vod, tmdbDetail, tmdbImageBase, quickBackdrop, quickPoster, tmdbSeasonOverride)
     }
     val pagerState = rememberPagerState(pageCount = { urls.size.coerceAtLeast(1) })
     val heroScrollState = rememberDetailHeroScrollState { imageHeightPx * HeroMaxPullHeightRatio }
@@ -131,6 +133,7 @@ fun DetailContent(
                         selectedEpisode = currentEpisode,
                         isReversed = isEpisodeReversed,
                         isCompactEpisodeTitle = isCompactEpisodeTitle,
+                        episodeDisplayNames = episodeDisplayNames,
                         onToggleReverse = onToggleReverse,
                         onToggleCompact = onToggleCompact,
                         onEpisodeClick = onSelectEpisode,
@@ -144,6 +147,7 @@ fun DetailContent(
                         tmdbImageBase = tmdbImageBase,
                         quickBackdrop = quickBackdrop,
                         tmdbEpisodesBySeason = tmdbEpisodesBySeason,
+                        tmdbSeasonOverride = tmdbSeasonOverride,
                         isTmdbEpisodeCardEnabled = isTmdbEpisodeCardEnabled,
                         onToggleTmdbEpisodeCards = onToggleTmdbEpisodeCards,
                         modifier = itemPullModifier,

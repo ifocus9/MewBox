@@ -373,6 +373,18 @@ class VodConfig @Inject constructor(
     }
 
     /**
+     * 进程级幂等冷启动入口：由前后台入口触发，避免受限于 HomeViewModel 是否已创建或 Activity 临时重建。
+     * 返回 true 表示本次调用已接管或仍需执行冷启动配置；返回 false 表示已完成冷启动初始化。
+     */
+    fun launchBootConfigIfNeeded(): Boolean {
+        if (bootConfigured.get()) return false
+        backgroundScope.launch {
+            ensureActiveConfig()?.let(::notifySubscriptionMessage)
+        }
+        return true
+    }
+
+    /**
      * 冷启动确认当前激活订阅就绪，并在收尾后异步清理孤儿缓存包与无主本地归档。
      */
     suspend fun ensureActiveConfig(): String? {
@@ -401,7 +413,10 @@ class VodConfig @Inject constructor(
                 val nodeSource = nodeRuntime.isConfig(currentUrl)
                 val isLocalNode = nodeRuntime.isLocalNodeSource(currentUrl)
                 val cacheReady = siteDao.getAll().isNotEmpty()
-                if (cacheReady && !nodeSource) return@withConfiguring null
+                if (cacheReady && !nodeSource) {
+                    nodeRuntime.clearLoadingForce()
+                    return@withConfiguring null
+                }
 
                 // 本地 ZIP 包（local://node/*）冷启动免远程探测，直接秒启本地包；发生 .pending 异常时由 NodeClient 自动退回 previous
                 if (isLocalNode && cacheReady) {
@@ -432,6 +447,7 @@ class VodConfig @Inject constructor(
                 }
             }
         } finally {
+            nodeRuntime.clearBootPlaceholderLoading()
             backgroundScope.launch { pruneOrphanStorage() }
             if (runHtmlPushSetup) ensurePushBackendReady()
         }

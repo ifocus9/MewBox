@@ -133,7 +133,7 @@ class ReaderTtsService : Service() {
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_mewbox)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setContentIntent(contentIntent)

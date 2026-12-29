@@ -29,9 +29,12 @@ fun PlayerWindowEffects(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val isInPipMode = LocalPipState.current.isInPipMode
 
     // 智能屏幕旋转策略（感知视频真实宽高比例：进入全屏默认横屏避免慢半拍；若检测为竖屏短剧则自适应保持竖屏）
-    LaunchedEffect(isFullscreen, playerState.videoWidth, playerState.videoHeight) {
+    // 画中画小窗期间禁止更改屏幕方向，避免小窗抖动或影响前台其他应用方向
+    LaunchedEffect(isFullscreen, isInPipMode, playerState.videoWidth, playerState.videoHeight) {
+        if (isInPipMode) return@LaunchedEffect
         val currentActivity = activity ?: return@LaunchedEffect
         if (!isFullscreen) {
             currentActivity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
@@ -48,8 +51,9 @@ fun PlayerWindowEffects(
         }
     }
 
-    // 全屏沉浸式系统栏控制
-    LaunchedEffect(isFullscreen) {
+    // 全屏沉浸式系统栏控制（画中画期间跳过系统栏变更）
+    LaunchedEffect(isFullscreen, isInPipMode) {
+        if (isInPipMode) return@LaunchedEffect
         val window = activity?.window ?: return@LaunchedEffect
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         if (isFullscreen) {
@@ -73,8 +77,8 @@ fun PlayerWindowEffects(
         }
     }
 
-    // 防息屏常亮控制：处于全屏且正在播放、缓冲或额外解析中时保持常亮
-    val shouldKeepScreenOn = isFullscreen && (
+    // 防息屏常亮控制：处于全屏（非小窗）且正在播放、缓冲或额外解析中时保持常亮
+    val shouldKeepScreenOn = isFullscreen && !isInPipMode && (
         playerState.isPlaying ||
         playerState.playbackState == PlaybackState.BUFFERING ||
         keepScreenOnExtra

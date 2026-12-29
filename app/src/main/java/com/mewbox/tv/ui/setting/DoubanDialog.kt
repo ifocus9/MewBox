@@ -41,6 +41,7 @@ fun DoubanDialog(
     initialUid: String,
     onSave: (uid: String) -> Unit,
     onDismiss: () -> Unit,
+    title: String = "豆瓣想看",
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -61,7 +62,7 @@ fun DoubanDialog(
                 .imePadding(),
         ) {
             Text(
-                text = "豆瓣想看",
+                text = title,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 color = OverlayTokens.DialogTitle,

@@ -12,8 +12,8 @@ plugins {
 // ==========================================
 // 个人自用极简版本控制
 // ==========================================
-val appVersionCode = 13
-val appVersionName = "1.5.2"
+val appVersionCode = 21
+val appVersionName = "1.8.0"
 
 // 构建时间戳（例如 202611041147）
 val buildTimestamp = LocalDateTime.now()
@@ -54,6 +54,9 @@ android {
                 "META-INF/**/NOTICE*",
                 "META-INF/AL2.0",
                 "META-INF/LGPL2.1",
+                "META-INF/DEPENDENCIES",
+                "META-INF/BCKEY.*",
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
                 "DebugProbesKt.bin"
             )
         }
@@ -177,6 +180,15 @@ dependencies {
     implementation(libs.capsule)
     implementation(libs.materialkolor)
     implementation(libs.timber)
+
+    implementation(libs.smbj) {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15on")
+    }
+    implementation(libs.dcerpc) {
+        exclude(group = "com.hierynomus", module = "smbj")
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15on")
+    }
+    implementation(libs.bcprov)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

@@ -53,3 +53,17 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+
+# SMBJ / DCERPC / BouncyCastle
+-dontwarn com.hierynomus.**
+-dontwarn com.rapid7.**
+-dontwarn net.engio.**
+-dontwarn org.slf4j.**
+-dontwarn javax.security.**
+-keep class com.hierynomus.smbj.** { *; }
+-keep class com.hierynomus.security.bc.** { *; }
+-keep class com.rapid7.client.dcerpc.** { *; }
+-keep class net.engio.mbassy.** { *; }
+-keepclassmembers class * {
+    @net.engio.mbassy.listener.Handler *;
+}

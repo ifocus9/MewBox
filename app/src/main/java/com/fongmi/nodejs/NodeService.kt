@@ -15,6 +15,7 @@ import android.os.Process
 import androidx.annotation.Keep
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.mewbox.tv.R
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -42,11 +43,24 @@ class NodeService : Service() {
 
     private val binder = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code == TRANSACTION_QUERY_STATE) {
-                data.enforceInterface(BINDER_DESCRIPTOR)
-                reply?.writeNoException()
-                reply?.writeInt(if (foregroundActive.get()) 1 else 0)
-                return true
+            when (code) {
+                TRANSACTION_QUERY_STATE -> {
+                    data.enforceInterface(BINDER_DESCRIPTOR)
+                    reply?.writeNoException()
+                    reply?.writeInt(if (foregroundActive.get()) 1 else 0)
+                    return true
+                }
+                TRANSACTION_SYNC_RUNTIME_INFO -> {
+                    data.enforceInterface(BINDER_DESCRIPTOR)
+                    val addr = data.readString().orEmpty()
+                    val version = data.readString().orEmpty()
+                    val arch = data.readString().orEmpty()
+                    if (addr.isNotBlank()) lastAddress = addr
+                    if (version.isNotBlank()) lastVersion = version
+                    if (arch.isNotBlank()) lastArch = arch
+                    reply?.writeNoException()
+                    return true
+                }
             }
             return super.onTransact(code, data, reply, flags)
         }
@@ -69,6 +83,9 @@ class NodeService : Service() {
         const val EXTRA_FOREGROUND_ACTIVE = "foregroundActive"
         const val BINDER_DESCRIPTOR = "com.fongmi.nodejs.NodeService"
         const val TRANSACTION_QUERY_STATE = IBinder.FIRST_CALL_TRANSACTION + 1
+        const val TRANSACTION_SYNC_RUNTIME_INFO = IBinder.FIRST_CALL_TRANSACTION + 2
+        private const val RECONNECT_ADDRESS_WAIT_MS = 2000L
+        private const val RECONNECT_POLL_INTERVAL_MS = 100L
         private const val NOTIFICATION_CHANNEL_ID = "mewbox_node_t4_share"
         private const val NOTIFICATION_ID = 9988
         private const val HEADER_TOKEN = "X-CatVod-Token"
@@ -138,9 +155,7 @@ class NodeService : Service() {
         val bridgePort = intent.getIntExtra(EXTRA_BRIDGE_PORT, 0)
         val token = intent.getStringExtra(EXTRA_TOKEN)
         if (!started.compareAndSet(false, true)) {
-            if (!lastAddress.isNullOrBlank()) {
-                Thread({ reportExistingServerIfAlive(bridgePort, token) }, "nodejs-reconnect").start()
-            }
+            Thread({ reconnectExistingServer(bridgePort, token) }, "nodejs-reconnect").start()
             return
         }
         Thread({ start(index, config, data, bridgePort, token) }, "nodejs-runtime").start()
@@ -189,7 +204,7 @@ class NodeService : Service() {
         )
         val t4Url = lastAddress?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }?.let { "$it/t4/config" }.orEmpty()
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_stat_mewbox)
             .setContentTitle("轻影 T4 服务运行中")
             .setContentText(t4Url.ifBlank { "本地节点服务持续运行中" })
             .setOngoing(true)
@@ -208,6 +223,28 @@ class NodeService : Service() {
                 .setPackage(packageName)
                 .putExtra(EXTRA_FOREGROUND_ACTIVE, active),
         )
+    }
+
+    private fun reconnectExistingServer(bridgePort: Int, token: String?) {
+        var addr = lastAddress
+        if (addr.isNullOrBlank()) {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(RECONNECT_ADDRESS_WAIT_MS)
+            while (addr.isNullOrBlank() && System.nanoTime() < deadline) {
+                try {
+                    Thread.sleep(RECONNECT_POLL_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
+                addr = lastAddress
+            }
+        }
+        if (addr.isNullOrBlank()) {
+            reportError(bridgePort, token, "Node server reconnect unavailable")
+            Process.killProcess(Process.myPid())
+            return
+        }
+        reportExistingServerIfAlive(bridgePort, token)
     }
 
     private fun reportExistingServerIfAlive(bridgePort: Int, token: String?) {

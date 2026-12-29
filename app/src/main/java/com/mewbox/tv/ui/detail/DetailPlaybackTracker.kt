@@ -54,7 +54,7 @@ class DetailPlaybackTracker internal constructor(
 
     data class ActivePlaySession(
         val site: Site,
-        val vod: Vod,
+        @Volatile var vod: Vod,
         val flag: Flag,
         val episode: Episode,
         val totalEpisodes: Int = flag.episodes.size,
@@ -151,7 +151,7 @@ class DetailPlaybackTracker internal constructor(
         if (vodPic.isBlank()) return
         activeSession?.let { session ->
             if (session.site.key == siteKey && session.vod.vodId == vodId && session.vod.vodPic != vodPic) {
-                activeSession = session.copy(vod = session.vod.copy(vodPic = vodPic))
+                session.vod = session.vod.copy(vodPic = vodPic)
             }
         }
         ioScope.launch {
@@ -377,11 +377,11 @@ class DetailPlaybackTracker internal constructor(
         ending: Long,
     ) {
         val site = session.site
-        val vod = session.vod
         val flag = session.flag
         val episode = session.episode
         ioScope.launch {
             try {
+                val vod = session.vod
                 val currentConfigId = repository.getActiveConfigId()
                 val currentConfigUrl = settingsRepository.currentConfigUrl
                 val currentConfigName = repository.getConfigDesc(currentConfigUrl)

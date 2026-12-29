@@ -51,6 +51,7 @@ fun FullScreenEpisodeDrawer(
     currentEpisode: Episode?,
     isReversed: Boolean,
     isCompactEpisodeTitle: Boolean,
+    episodeDisplayNames: List<String> = emptyList(),
     onToggleSort: () -> Unit,
     onToggleCompact: () -> Unit,
     onSelectEpisode: (Episode) -> Unit,
@@ -61,7 +62,12 @@ fun FullScreenEpisodeDrawer(
     onSelectFlag: (Flag) -> Unit = {},
     isLandscape: Boolean = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp },
 ) {
-    val displayNames = rememberEpisodeDisplayNames(episodes, isCompactEpisodeTitle)
+    val fallbackDisplayNames = rememberEpisodeDisplayNames(episodes, isCompactEpisodeTitle)
+    val displayNames = if (isCompactEpisodeTitle && episodeDisplayNames.size == episodes.size) {
+        episodeDisplayNames
+    } else {
+        fallbackDisplayNames
+    }
     val hasMultiEpisodes = episodes.size > 1
 
     PlayerDrawerShell(

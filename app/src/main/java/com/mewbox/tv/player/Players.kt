@@ -19,6 +19,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.mewbox.tv.bean.TrackPreference
+import com.mewbox.tv.player.smb.SmbDataSource
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.CompatFfmpegAudioRenderer
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +72,7 @@ data class PlayerState(
 class Players @Inject constructor(
     @ApplicationContext private val context: Context,
     @Named("player") private val playerClient: OkHttpClient,
+    private val smbDataSourceFactory: SmbDataSource.Factory,
 ) {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var progressJob: Job? = null
@@ -303,7 +305,9 @@ class Players @Inject constructor(
         try {
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Timber.d(e, "reportError 清理播放器状态异常")
+        }
         _state.update { buildErrorState(current = it, message = message, url = url) }
         com.mewbox.tv.util.AppToast.show(message)
     }
@@ -359,9 +363,14 @@ class Players @Inject constructor(
                 .setTsExtractorTimestampSearchBytes(androidx.media3.extractor.ts.TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 10)
                 .setTsExtractorFlags(androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
 
-            val defaultDataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-            // 移植自 MewPlayer: 注入 HttpEofRecoveryDataSource 自动拦截并重连网盘 unexpected EOF / 302 临时断流
-            val upstreamFactory = com.mewbox.tv.player.exo.HttpEofRecoveryDataSource.Factory(defaultDataSourceFactory)
+            val isSmb = url.startsWith(SmbDataSource.SCHEME_PREFIX)
+            val upstreamFactory: androidx.media3.datasource.DataSource.Factory = if (isSmb) {
+                smbDataSourceFactory
+            } else {
+                val defaultDataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+                // 移植自 MewPlayer: 注入 HttpEofRecoveryDataSource 自动拦截并重连网盘 unexpected EOF / 302 临时断流
+                com.mewbox.tv.player.exo.HttpEofRecoveryDataSource.Factory(defaultDataSourceFactory)
+            }
             // 提高网盘/流媒体网络加载异常的最小重试次数（默认 3 次提升至 6 次），增强对网盘 302 调度与瞬时抖动的容忍度
             val loadErrorHandlingPolicy = androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 6)
             val mediaSourceFactory = DefaultMediaSourceFactory(upstreamFactory, extractorsFactory)

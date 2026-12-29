@@ -42,7 +42,7 @@ class DetailTmdbCoordinator @Inject constructor(
     fun loadTmdbInfo(
         scope: CoroutineScope,
         vodName: String,
-        onLoaded: (detail: TmdbDetail, imageBase: String) -> Unit,
+        onLoaded: (detail: TmdbDetail, imageBase: String, overrideSeason: Int?) -> Unit,
         onQuick: ((poster: String?, backdrop: String?) -> Unit)? = null,
     ): Job = scope.launch {
         try {
@@ -60,21 +60,23 @@ class DetailTmdbCoordinator @Inject constructor(
                 return@launch
             }
 
-            val cached = tmdbCache.getDetailByTitle(cleaned)
-            if (cached != null) {
-                Timber.i("TMDB 缓存命中: $cleaned")
-                onLoaded(cached, config.imageBase)
+            val cachedMatch = tmdbCache.getMatchByTitle(cleaned)
+            if (cachedMatch != null) {
+                val cached = cachedMatch.detail
+                val overrideSeason = cachedMatch.overrideSeason
+                Timber.i("TMDB 缓存命中: $cleaned, overrideSeason=$overrideSeason")
+                onLoaded(cached, config.imageBase, overrideSeason)
                 // 兼容旧版磁盘手动修正缓存：若缺少 seasons 元数据，后台静默补拉一次以支持分集匹配
                 if (cached.mediaType == "tv" && cached.seasons.isEmpty() && cached.id > 0) {
                     val fresh = tmdbClient.fetchDetail("tv", cached.id).getOrNull()
                     if (fresh != null && fresh.id > 0 && fresh.seasons.isNotEmpty()) {
                         if (tmdbCache.hasManualOverride(cleaned)) {
-                            tmdbCache.putManualOverride(cleaned, fresh)
+                            tmdbCache.putManualOverride(cleaned, fresh, overrideSeason)
                         } else {
                             tmdbCache.putDetailByTitle(cleaned, fresh)
                             tmdbCache.putDetail(fresh.mediaType, fresh.id, fresh)
                         }
-                        onLoaded(fresh, config.imageBase)
+                        onLoaded(fresh, config.imageBase, overrideSeason)
                     }
                 }
                 return@launch
@@ -145,7 +147,7 @@ class DetailTmdbCoordinator @Inject constructor(
             if (detail != null) {
                 tmdbCache.putDetailByTitle(cleaned, detail)
                 tmdbCache.putDetail(chosen.mediaType, chosen.id, detail)
-                onLoaded(detail, config.imageBase)
+                onLoaded(detail, config.imageBase, null)
             } else {
                 Timber.w("TMDB fetchDetail 失败: ${chosen.mediaType}/${chosen.id} ($cleaned)")
             }
@@ -350,38 +352,58 @@ class DetailTmdbCoordinator @Inject constructor(
     }
 
     /**
-     * 手动修正匹配条目并持久化到本地缓存
+     * 拉取候选条目的完整 TMDB 详情，供单季直接绑定或多季进入选季步骤。
      */
-    fun applyTmdbMatch(
+    fun fetchMatchDetail(
         scope: CoroutineScope,
         media: TmdbMedia,
-        vodName: String,
         onStart: () -> Unit,
         onSuccess: (detail: TmdbDetail, imageBase: String) -> Unit,
         onError: (errorMsg: String) -> Unit,
-    ) {
-        scope.launch {
-            onStart()
-            try {
-                val config = tmdbRepository.getTmdbConfig()
-                val detail = tmdbClient.fetchDetail(media.mediaType, media.id).getOrNull()
-                if (detail == null) {
-                    onError("获取影视详情失败，请重试")
-                    return@launch
-                }
-
-                val rawName = vodName.ifBlank { detail.displayTitle }
-                val cleaned = TmdbClient.cleanTitle(rawName).ifBlank { rawName.trim() }
-                if (cleaned.isNotBlank()) {
-                    tmdbCache.putManualOverride(cleaned, detail)
-                }
-                tmdbCache.putDetail(media.mediaType, media.id, detail)
-
-                onSuccess(detail, config.imageBase)
-            } catch (e: Exception) {
-                Timber.e(e, "手动修正 TMDB 匹配失败: mediaId=${media.id}")
-                onError("修正匹配失败: ${e.message}")
+    ): Job = scope.launch {
+        onStart()
+        try {
+            val config = tmdbRepository.getTmdbConfig()
+            val detail = tmdbClient.fetchDetail(media.mediaType, media.id).getOrNull()
+            if (detail == null) {
+                onError("获取影视详情失败，请重试")
+                return@launch
             }
+            tmdbCache.putDetail(detail.mediaType, detail.id, detail)
+            onSuccess(detail, config.imageBase)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "拉取 TMDB 候选详情失败: mediaId=${media.id}")
+            onError("获取影视详情失败: ${e.message}")
+        }
+    }
+
+    /**
+     * 保存手动修正匹配条目及可选季覆盖到本地缓存。
+     */
+    fun saveManualTmdbMatch(
+        scope: CoroutineScope,
+        detail: TmdbDetail,
+        overrideSeason: Int?,
+        vodName: String,
+        onSuccess: (detail: TmdbDetail, imageBase: String, overrideSeason: Int?) -> Unit,
+        onError: (errorMsg: String) -> Unit,
+    ): Job = scope.launch {
+        try {
+            val config = tmdbRepository.getTmdbConfig()
+            val rawName = vodName.ifBlank { detail.displayTitle }
+            val cleaned = TmdbClient.cleanTitle(rawName).ifBlank { rawName.trim() }
+            if (cleaned.isNotBlank()) {
+                tmdbCache.putManualOverride(cleaned, detail, overrideSeason)
+            }
+            tmdbCache.putDetail(detail.mediaType, detail.id, detail)
+            onSuccess(detail, config.imageBase, overrideSeason)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "保存手动 TMDB 匹配失败: mediaId=${detail.id}, overrideSeason=$overrideSeason")
+            onError("修正匹配失败: ${e.message}")
         }
     }
 }

@@ -1,8 +1,11 @@
 package com.mewbox.tv.domain
 
 import android.content.Context
+import com.mewbox.tv.api.cache.HomeSnapshot
+import com.mewbox.tv.api.cache.HomeSnapshotStore
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.config.VodConfig
+import com.mewbox.tv.api.net.InternalWebNavigator
 import com.mewbox.tv.api.sync.WebDavConfigRepository
 import com.mewbox.tv.bean.Config
 import com.mewbox.tv.bean.History
@@ -20,7 +23,6 @@ import com.mewbox.tv.db.SiteDao
 import com.mewbox.tv.db.SyncTombstoneDao
 import com.mewbox.tv.db.TrackDao
 import com.mewbox.tv.domain.sync.SyncCoordinator
-import com.mewbox.tv.ui.web.WebActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +32,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -59,6 +62,9 @@ class SiteRepository @Inject constructor(
     private val syncTombstoneDao: SyncTombstoneDao?,
     private val webDavConfigRepository: WebDavConfigRepository?,
     private val syncCoordinator: SyncCoordinator?,
+    private val webNavigator: InternalWebNavigator = InternalWebNavigator.NoOp,
+    private val resultCache: SpiderResultCache = SpiderResultCache(),
+    private val homeSnapshotStore: HomeSnapshotStore? = null,
 ) {
     constructor(
         siteDao: SiteDao,
@@ -83,6 +89,9 @@ class SiteRepository @Inject constructor(
         syncTombstoneDao = null,
         webDavConfigRepository = null,
         syncCoordinator = null,
+        webNavigator = InternalWebNavigator.NoOp,
+        resultCache = SpiderResultCache(),
+        homeSnapshotStore = null,
     )
     companion object {
         const val PUSH_KEY = VodConfig.PUSH_KEY
@@ -178,7 +187,7 @@ class SiteRepository @Inject constructor(
             val result = router.spider(site).action(action)
             result.web?.let { webOptions ->
                 if (webOptions.isValid()) {
-                    WebActivity.open(context, webOptions)
+                    webNavigator.open(webOptions)
                 }
             }
             result
@@ -188,9 +197,42 @@ class SiteRepository @Inject constructor(
         }
     }
 
-    suspend fun getHomeContent(site: Site): Result = withContext(Dispatchers.IO) {
+    fun clearResultCache() = resultCache.invalidateAll()
+
+    fun invalidateSiteCache(siteKey: String) = resultCache.invalidateSite(siteKey)
+
+    suspend fun loadHomeSnapshot(configUrl: String, siteKey: String): HomeSnapshot? =
+        withContext(Dispatchers.IO) { homeSnapshotStore?.load(configUrl, siteKey) }
+
+    suspend fun saveHomeSnapshot(snapshot: HomeSnapshot) =
+        withContext(Dispatchers.IO) { homeSnapshotStore?.save(snapshot) }
+
+    suspend fun clearHomeSnapshots() =
+        withContext(Dispatchers.IO) { homeSnapshotStore?.clear() }
+
+    /** 预热共享运行时站点的 /init 初始化，避免首屏请求时再串行等待首次初始化 */
+    suspend fun warmupSite(site: Site) = withContext(Dispatchers.IO) {
+        if (!router.isRuntimeShared(site)) return@withContext
+        runCatching {
+            router.spider(site).init(site.ext)
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            Timber.d(e, "站点预热失败(忽略): %s", site.name)
+        }
+    }
+
+    suspend fun getHomeContent(site: Site, forceRefresh: Boolean = false): Result = withContext(Dispatchers.IO) {
         try {
-            router.spider(site).homeContent()
+            resultCache.getOrFetch(
+                key = SpiderResultCache.homeKey(site.key),
+                ttlMs = SpiderResultCache.HOME_TTL_MS,
+                forceRefresh = forceRefresh,
+                shouldCache = { it.classes.isNotEmpty() || it.list.isNotEmpty() },
+            ) {
+                router.spider(site).homeContent()
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "获取首页失败: ${site.name}")
             Result()
@@ -202,24 +244,58 @@ class SiteRepository @Inject constructor(
         tid: String,
         pg: Int,
         extend: Map<String, String> = emptyMap(),
+        forceRefresh: Boolean = false,
     ): Result = withContext(Dispatchers.IO) {
         try {
-            router.spider(site).categoryContent(
-                tid = tid,
-                pg = pg.toString(),
-                filter = true,
-                extend = extend,
-            )
+            if (pg == 1) {
+                resultCache.getOrFetch(
+                    key = SpiderResultCache.categoryKey(site.key, tid, extend),
+                    ttlMs = SpiderResultCache.CATEGORY_TTL_MS,
+                    forceRefresh = forceRefresh,
+                    shouldCache = { it.list.isNotEmpty() },
+                ) {
+                    router.spider(site).categoryContent(
+                        tid = tid,
+                        pg = pg.toString(),
+                        filter = true,
+                        extend = extend,
+                    )
+                }
+            } else {
+                router.spider(site).categoryContent(
+                    tid = tid,
+                    pg = pg.toString(),
+                    filter = true,
+                    extend = extend,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "获取分类失败: ${site.name}, tid=$tid, pg=$pg")
             Result()
         }
     }
 
-    suspend fun getDetailContent(site: Site, vodId: String): Result = withContext(Dispatchers.IO) {
+    suspend fun getDetailContent(
+        site: Site,
+        vodId: String,
+        forceRefresh: Boolean = false,
+    ): Result = withContext(Dispatchers.IO) {
         if (site.key == WebHomeInlineStore.KEY) {
             return@withContext webHomeInlineStore.getDetailContent(vodId)
         }
+        resultCache.getOrFetch(
+            key = SpiderResultCache.detailKey(site.key, vodId),
+            ttlMs = SpiderResultCache.DETAIL_TTL_MS,
+            forceRefresh = forceRefresh,
+            shouldCache = { hasPlayableDetail(it) },
+        ) {
+            fetchDetailWithRetry(site, vodId)
+        }
+    }
+
+    private suspend fun fetchDetailWithRetry(site: Site, vodId: String): Result {
         var lastError: Exception? = null
         val maxAttempts = 3
         for (attempt in 1..maxAttempts) {
@@ -228,7 +304,7 @@ class SiteRepository @Inject constructor(
                 val result = router.spider(site).detailContent(listOf(vodId))
                 val elapsedMs = System.currentTimeMillis() - startedAtMs
                 if (hasPlayableDetail(result) || !shouldRetryEmptyDetail(site, elapsedMs, attempt, maxAttempts)) {
-                    return@withContext result
+                    return result
                 }
                 delay(500L * attempt)
             } catch (e: Exception) {
@@ -244,9 +320,9 @@ class SiteRepository @Inject constructor(
         }
         if (lastError != null) {
             Timber.e(lastError, "获取详情最终失败: ${site.name}, vodId=$vodId")
-            return@withContext Result(msg = formatDetailError(lastError))
+            return Result(msg = formatDetailError(lastError))
         }
-        Result()
+        return Result()
     }
 
     /**
@@ -283,7 +359,11 @@ class SiteRepository @Inject constructor(
      * 3. 提升并发许可（HTTP 24 / 共享运行时 16），避免多源排队
      * 4. 单源超时对齐 FongMi 30 秒（TIMEOUT_SEARCH = 30_000L），确保网盘与耗时源完整搜出，不丢结果
      */
-    fun searchAll(keyword: String, targetSiteKey: String? = null): Flow<List<Vod>> = channelFlow {
+    fun searchAll(
+        keyword: String,
+        targetSiteKey: String? = null,
+        pausedFlow: StateFlow<Boolean>? = null,
+    ): Flow<List<Vod>> = channelFlow {
         if (keyword.isBlank()) return@channelFlow
         val sites = siteDao.getAll().filter {
             it.enabled && !it.hide && router.isSupported(it) &&
@@ -303,8 +383,10 @@ class SiteRepository @Inject constructor(
         withContext(Dispatchers.IO) {
             sortedSites.map { site ->
                 async {
+                    pausedFlow?.first { !it }
                     val permit = if (router.isRuntimeShared(site)) sharedPermit else httpPermit
                     permit.withPermit {
+                        pausedFlow?.first { !it }
                         try {
                             val result = withTimeoutOrNull(30_000L) {
                                 router.spider(site).searchContent(keyword = keyword, quick = false, pg = "1")
@@ -312,6 +394,8 @@ class SiteRepository @Inject constructor(
                             if (result != null && result.list.isNotEmpty()) {
                                 send(result.list)
                             }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             Timber.w(e, "站点搜索失败: ${site.name}")
                         }

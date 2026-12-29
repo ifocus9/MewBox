@@ -18,6 +18,8 @@ import com.mewbox.tv.db.SiteDao
 import com.mewbox.tv.db.SyncTombstoneDao
 import com.mewbox.tv.db.TrackDao
 import com.mewbox.tv.db.WatchRecordDao
+import com.mewbox.tv.domain.dlna.AndroidDlnaCastKeepAlive
+import com.mewbox.tv.domain.dlna.DlnaCastKeepAlive
 import com.mewbox.tv.engine.nodejs.NodeSpiderLoader
 import com.mewbox.tv.engine.t4.T4SpiderLoader
 import dagger.Binds
@@ -98,6 +100,27 @@ object NetworkModule {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
+
+    /** DLNA 局域网专用：强制直连不走代理/VPN，短超时避免设备离线卡死 UI。 */
+    @Provides @Singleton @Named("dlna")
+    fun dlnaClient(): OkHttpClient =
+        OkHttpClient.Builder()
+            .proxy(java.net.Proxy.NO_PROXY)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .build()
+
+    /** AI 大模型专用：走系统标准 TLS（严禁套用源 API 的 SSLCompat），较长读取超时以兼容推理模型。 */
+    @Provides @Singleton @Named("ai")
+    fun aiClient(): OkHttpClient =
+        OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
 }
 
 @Module
@@ -146,4 +169,11 @@ abstract class EngineModule {
 abstract class SyncModule {
     @Binds @Singleton
     abstract fun bindRemoteSyncStorage(impl: WebDavSyncStorage): RemoteSyncStorage
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class DlnaModule {
+    @Binds @Singleton
+    abstract fun bindDlnaCastKeepAlive(impl: AndroidDlnaCastKeepAlive): DlnaCastKeepAlive
 }

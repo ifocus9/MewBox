@@ -70,8 +70,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -88,40 +86,19 @@ import com.mewbox.tv.bean.BookEntity
 import com.mewbox.tv.bean.ReadingRecordEntity
 import com.mewbox.tv.bean.WatchRecordEntity
 import com.mewbox.tv.ui.components.EmptyState
-import com.mewbox.tv.ui.components.LocalMewOverlayDismiss
-import com.mewbox.tv.ui.components.MewOverlayVariant
 import com.mewbox.tv.ui.components.MewProgressBar
-import com.mewbox.tv.ui.components.MewSheetActionRow
-import com.mewbox.tv.ui.components.MewSheetShell
-import com.mewbox.tv.ui.components.OverlayTokens
 import com.mewbox.tv.ui.components.PosterPlaceholder
 import com.mewbox.tv.ui.components.glassTopBarSurface
+import com.mewbox.tv.ui.setting.DoubanDialog
 import com.mewbox.tv.ui.theme.MewBoxTheme
 import com.mewbox.tv.util.AppToast
 import kotlin.math.abs
-
-private enum class ArchiveActionTarget {
-    Watch,
-    Reading,
-}
-
-private data class ArchiveActionItem(
-    val type: ArchiveActionTarget,
-    val id: String,
-    val title: String,
-    val isCompleted: Boolean,
-)
-
-private data class PendingDeleteBatch(
-    val type: ArchiveActionTarget,
-    val ids: Set<String>,
-    val singleTitle: String? = null,
-)
 
 /**
  * 统一「观影与阅读记录」二级档案页：
  * - 顶部双文字 Tab（观影记录 | 阅读记录）+ HorizontalPager 左右切换
  * - 胶囊筛选栏融合计数 + 按时间/进度排序切换 + iOS 风格时间分组卡片
+ * - 观影记录支持从豆瓣一键同步「看过 / 在看」，长按同步按钮可随时修改豆瓣 uid
  * - 长按单条修改状态/删除，右上角编辑按钮支持批量标记已看/已读与批量删除
  */
 @Composable
@@ -141,6 +118,7 @@ fun MediaArchiveScreen(
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var actionSheetItem by remember { mutableStateOf<ArchiveActionItem?>(null) }
     var pendingDelete by remember { mutableStateOf<PendingDeleteBatch?>(null) }
+    var showDoubanDialog by rememberSaveable { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(initialPage = selectedTab, pageCount = { 2 })
     var isProgrammaticScroll by remember { mutableStateOf(false) }
@@ -207,10 +185,19 @@ fun MediaArchiveScreen(
             selectedTab = selectedTab,
             isManageMode = isManageMode,
             hasAnyItem = if (selectedTab == 0) state.watchRecords.isNotEmpty() else state.readingRecords.isNotEmpty(),
+            isDoubanSyncing = state.doubanSync.isSyncing,
             selectedCount = selectedIds.size,
             isAllSelected = currentVisibleIds.isNotEmpty() && selectedIds.size == currentVisibleIds.size,
             onBack = { if (isManageMode) exitManageMode() else onBack() },
             onSelectTab = { selectedTab = it },
+            onDoubanSyncClick = {
+                if (state.doubanUid.isBlank()) {
+                    showDoubanDialog = true
+                } else {
+                    viewModel.startDoubanSync()
+                }
+            },
+            onDoubanSyncLongClick = { showDoubanDialog = true },
             onEnterManage = {
                 selectedIds = emptySet()
                 isManageMode = true
@@ -224,6 +211,13 @@ fun MediaArchiveScreen(
             },
             onExitManage = exitManageMode,
         )
+
+        if (selectedTab == 0) {
+            DoubanSyncProgressBanner(
+                syncState = state.doubanSync,
+                onCancel = viewModel::cancelDoubanSync,
+            )
+        }
 
         HorizontalPager(
             state = pagerState,
@@ -362,6 +356,18 @@ fun MediaArchiveScreen(
             onDismiss = { pendingDelete = null },
         )
     }
+
+    if (showDoubanDialog) {
+        DoubanDialog(
+            initialUid = state.doubanUid,
+            title = "豆瓣账号",
+            onSave = { uid ->
+                showDoubanDialog = false
+                viewModel.saveDoubanUidAndSync(uid)
+            },
+            onDismiss = { showDoubanDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -369,10 +375,13 @@ private fun ArchiveTopBar(
     selectedTab: Int,
     isManageMode: Boolean,
     hasAnyItem: Boolean,
+    isDoubanSyncing: Boolean,
     selectedCount: Int,
     isAllSelected: Boolean,
     onBack: () -> Unit,
     onSelectTab: (Int) -> Unit,
+    onDoubanSyncClick: () -> Unit,
+    onDoubanSyncLongClick: () -> Unit,
     onEnterManage: () -> Unit,
     onToggleSelectAll: () -> Unit,
     onExitManage: () -> Unit,
@@ -419,6 +428,14 @@ private fun ArchiveTopBar(
                     onSelect = onSelectTab,
                 )
             }
+            if (selectedTab == 0) {
+                DoubanSyncTopButton(
+                    isSyncing = isDoubanSyncing,
+                    onClick = onDoubanSyncClick,
+                    onLongClick = onDoubanSyncLongClick,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            }
             if (hasAnyItem) {
                 Box(
                     modifier = Modifier
@@ -436,7 +453,7 @@ private fun ArchiveTopBar(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-            } else {
+            } else if (selectedTab != 0) {
                 Spacer(Modifier.width(12.dp))
             }
         }
@@ -856,8 +873,9 @@ private fun WatchArchiveRow(
         ) {
             var loadFailed by remember(record.posterUrl) { mutableStateOf(false) }
             if (record.posterUrl.isNotBlank() && !loadFailed) {
+                val posterModel = rememberArchivePosterModel(record.posterUrl)
                 AsyncImage(
-                    model = record.posterUrl,
+                    model = posterModel,
                     contentDescription = record.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -901,6 +919,12 @@ private fun WatchArchiveRow(
                 ArchiveCompletedStatusRow(
                     badgeText = "已看完",
                     timeText = timeText,
+                )
+            } else if (record.progress <= 0f && record.totalWatchedSeconds == 0L) {
+                ArchiveCompletedStatusRow(
+                    badgeText = "在看",
+                    timeText = timeText,
+                    showCheck = false,
                 )
             } else {
                 ArchiveProgressRow(progress = record.progress)
@@ -1030,6 +1054,7 @@ private fun ArchiveSelectionCheckbox(isSelected: Boolean) {
 private fun ArchiveCompletedStatusRow(
     badgeText: String,
     timeText: String,
+    showCheck: Boolean = true,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1044,12 +1069,14 @@ private fun ArchiveCompletedStatusRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = MewBoxTheme.colors.successText,
-                    modifier = Modifier.size(12.dp),
-                )
+                if (showCheck) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = MewBoxTheme.colors.successText,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
                 Text(
                     text = badgeText,
                     fontSize = 11.sp,
@@ -1195,145 +1222,6 @@ private fun ArchiveBatchActionBar(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ArchiveRecordActionSheet(
-    item: ArchiveActionItem,
-    onToggleStatus: () -> Unit,
-    onRequestDelete: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val isWatch = item.type == ArchiveActionTarget.Watch
-    val toggleLabel = when {
-        isWatch && item.isCompleted -> "标记为在看"
-        isWatch -> "标记为已看"
-        item.isCompleted -> "标记为在读"
-        else -> "标记为已读"
-    }
-    val deleteLabel = if (isWatch) "删除观影记录" else "删除阅读记录"
-
-    MewSheetShell(
-        onDismiss = onDismiss,
-        variant = MewOverlayVariant.Light,
-    ) { focusModifier ->
-        Column(
-            modifier = focusModifier
-                .fillMaxWidth()
-                .padding(horizontal = OverlayTokens.Padding)
-                .navigationBarsPadding()
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = item.title,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = OverlayTokens.DialogTitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 4.dp),
-            )
-            ArchiveSheetOptionRow(
-                icon = if (item.isCompleted) Icons.Rounded.RadioButtonUnchecked else Icons.Rounded.CheckCircleOutline,
-                label = toggleLabel,
-                tint = if (item.isCompleted) OverlayTokens.TextPrimary else MaterialTheme.colorScheme.primary,
-                onClick = onToggleStatus,
-            )
-            ArchiveSheetOptionRow(
-                icon = Icons.Rounded.DeleteOutline,
-                label = deleteLabel,
-                tint = MaterialTheme.colorScheme.error,
-                onClick = onRequestDelete,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ArchiveSheetOptionRow(
-    icon: ImageVector,
-    label: String,
-    tint: Color,
-    onClick: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = OverlayTokens.SheetItemBg,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = label,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = tint,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ConfirmDeleteArchiveSheet(
-    batch: PendingDeleteBatch,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val typeLabel = if (batch.type == ArchiveActionTarget.Watch) "观影记录" else "阅读记录"
-    val message = if (batch.ids.size == 1 && !batch.singleTitle.isNullOrBlank()) {
-        "确定删除《${batch.singleTitle}》？删除后将在云同步时同步移除该条档案记录。"
-    } else {
-        "确定删除所选的 ${batch.ids.size} 条$typeLabel？删除后将在云同步时同步移除这些档案记录。"
-    }
-
-    MewSheetShell(
-        onDismiss = onDismiss,
-        variant = MewOverlayVariant.Light,
-    ) { focusModifier ->
-        val dismiss = LocalMewOverlayDismiss.current ?: onDismiss
-        Column(
-            modifier = focusModifier
-                .fillMaxWidth()
-                .padding(horizontal = OverlayTokens.Padding)
-                .navigationBarsPadding()
-                .padding(bottom = 16.dp),
-        ) {
-            Text(
-                text = "删除$typeLabel",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = OverlayTokens.DialogTitle,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = message,
-                fontSize = 14.sp,
-                color = OverlayTokens.TextSecondary,
-                lineHeight = 20.sp,
-            )
-            Spacer(Modifier.height(18.dp))
-            MewSheetActionRow(
-                confirmText = "确认删除",
-                onConfirm = onConfirm,
-                onCancel = dismiss,
-            )
         }
     }
 }

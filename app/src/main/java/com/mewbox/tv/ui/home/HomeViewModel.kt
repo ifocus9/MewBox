@@ -3,6 +3,7 @@ package com.mewbox.tv.ui.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fongmi.nodejs.NodeClient
+import com.mewbox.tv.api.cache.HomeSnapshot
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.config.VodConfig
 import com.mewbox.tv.bean.Config
@@ -30,7 +31,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /** 分类数据缓存最多保留的分类数量（超出按 LRU 淘汰） */
-private const val MAX_CACHED_CLASSES = 12
+private const val MAX_CACHED_CLASSES = 24
 
 /** 首页已激活筛选条件胶囊展示模型 */
 data class ActiveFilterChip(
@@ -138,6 +139,10 @@ class HomeViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var refreshJob: Job? = null
     private var isSwitchingSubscription = false
+    private var homeGeneration = 0L
+    private var listGeneration = 0L
+    private var lastReloadTime: Long? = null
+    private var lastWarmedAddress: String = ""
 
     /** 单个分类的已加载结果快照 */
     private data class CategoryCache(
@@ -214,16 +219,27 @@ class HomeViewModel @Inject constructor(
                 vodConfig.isConfiguring,
             ) { homeSite, reloadTime, nodeLoading, isConfiguring ->
                 Triple(homeSite, reloadTime, nodeLoading != null || isConfiguring)
-            }.collectLatest { (homeSite, _, blocked) ->
+            }.collectLatest { (homeSite, reloadTime, blocked) ->
+                val previousReload = lastReloadTime
+                lastReloadTime = reloadTime
+                if (previousReload != null && reloadTime != previousReload) {
+                    categoryCache.clear()
+                    repository.clearResultCache()
+                }
                 if (homeSite != null) {
-                    // 等待 Node.js 运行时就绪且配置/站点表替换完成后再加载首页内容，避免冷启动抢跑发双请求
+                    // Node.js 运行时就绪前，仅尝试读取本地快照秒开渲染，绝不抢跑触发爬虫请求
                     if (blocked) {
+                        tryShowSnapshotWhileBlocked(homeSite)
                         return@collectLatest
                     }
                     loadHome(homeSite)
                 } else {
+                    homeGeneration++
+                    listGeneration++
+                    loadJob?.cancel()
                     refreshJob?.cancel()
                     categoryCache.clear()
+                    repository.clearResultCache()
                     _uiState.update {
                         it.copy(
                             currentSite = null,
@@ -241,6 +257,21 @@ class HomeViewModel @Inject constructor(
                 }
             }
         }
+
+        // 3. Node.js 独立进程就绪后，后台静默预热默认首页站点 /init，减少首次拉取串行开销
+        viewModelScope.launch {
+            nodeRuntime.serverAddress.collect { address ->
+                if (address.isNotBlank() && address != lastWarmedAddress) {
+                    lastWarmedAddress = address
+                    val target = _uiState.value.currentSite
+                        ?: _uiState.value.availableSites.firstOrNull { it.isHome }
+                        ?: _uiState.value.availableSites.firstOrNull()
+                    if (target != null) {
+                        repository.warmupSite(target)
+                    }
+                }
+            }
+        }
     }
 
     fun selectClass(classId: String) {
@@ -250,6 +281,7 @@ class HomeViewModel @Inject constructor(
 
         loadJob?.cancel()
         refreshJob?.cancel()
+        val listGen = ++listGeneration
 
         val filters = current.selectedFiltersByClass[classId].orEmpty()
         // 命中缓存：直接复用已加载过的列表，不再发起请求
@@ -280,7 +312,7 @@ class HomeViewModel @Inject constructor(
                     error = null,
                 )
             }
-            loadCategory(site, classId, page = 1, filters = filters)
+            loadCategory(site, classId, page = 1, filters = filters, expectedGen = listGen)
         }
     }
 
@@ -340,6 +372,7 @@ class HomeViewModel @Inject constructor(
     private fun applyClassFilters(site: Site, classId: String, filters: Map<String, String>) {
         loadJob?.cancel()
         refreshJob?.cancel()
+        val listGen = ++listGeneration
 
         val updatedSelected = LinkedHashMap(_uiState.value.selectedFiltersByClass)
         if (filters.isEmpty()) {
@@ -376,13 +409,13 @@ class HomeViewModel @Inject constructor(
             )
         }
         loadJob = viewModelScope.launch {
-            loadCategory(site, classId, page = 1, filters = filters)
+            loadCategory(site, classId, page = 1, filters = filters, expectedGen = listGen)
         }
     }
 
     fun refresh() {
         val site = _uiState.value.currentSite ?: return
-        loadHome(site)
+        loadHome(site, forceRefresh = true)
     }
 
     /**
@@ -395,12 +428,16 @@ class HomeViewModel @Inject constructor(
         // 首次加载 / 加载更多 / 已在刷新中时忽略，避免并发覆盖
         if (current.isLoading || current.isLoadingMore || current.isRefreshing) return
 
+        val homeGen = homeGeneration
+        val listGen = ++listGeneration
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, error = null) }
             try {
                 // 1. 重新拉取分类导航（站点可能新增/删除了分类）
-                val home = repository.getHomeContent(site)
+                val home = repository.getHomeContent(site, forceRefresh = true)
+                if (homeGen != homeGeneration || listGen != listGeneration) return@launch
+
                 val classes = home.classes.ifEmpty { _uiState.value.classes }
                 val filtersByClass = if (home.classes.isNotEmpty() || home.filters.isNotEmpty()) {
                     buildFiltersByClass(home)
@@ -447,17 +484,26 @@ class HomeViewModel @Inject constructor(
                 // 2. 刷新当前分类第一页
                 if (targetClassId.isNotEmpty()) {
                     val activeFilters = mergedSelectedFilters[targetClassId].orEmpty()
-                    val res = repository.getCategoryContent(site, targetClassId, 1, activeFilters)
+                    val res = repository.getCategoryContent(
+                        site = site,
+                        tid = targetClassId,
+                        pg = 1,
+                        extend = activeFilters,
+                        forceRefresh = true,
+                    )
+                    if (homeGen != homeGeneration || listGen != listGeneration) return@launch
                     if (res.list.isEmpty()) {
                         // 拉取失败或确实为空：保留原有列表，仅提示，避免刷成一片空白
                         _uiState.update { it.copy(message = "刷新失败，请检查网络或站点") }
                     } else {
                         val deduplicated = res.list.distinctBy { item -> "${item.siteKey.ifEmpty { site.key }}_${item.vodId}" }
+                        val resolvedPage = res.page.coerceAtLeast(1)
+                        val resolvedPageCount = res.pageCount.coerceAtLeast(1)
                         _uiState.update {
                             it.copy(
                                 items = deduplicated,
-                                page = res.page.coerceAtLeast(1),
-                                pageCount = res.pageCount.coerceAtLeast(1),
+                                page = resolvedPage,
+                                pageCount = resolvedPageCount,
                                 error = null,
                             )
                         }
@@ -467,9 +513,23 @@ class HomeViewModel @Inject constructor(
                             targetClassId,
                             activeFilters,
                             deduplicated,
-                            res.page.coerceAtLeast(1),
-                            res.pageCount.coerceAtLeast(1),
+                            resolvedPage,
+                            resolvedPageCount,
                         )
+                        val firstClassId = classes.firstOrNull()?.typeId.orEmpty()
+                        val defaultFirstFilters = buildDefaultFiltersForClass(filtersByClass[firstClassId].orEmpty())
+                        if (targetClassId == firstClassId && activeFilters == defaultFirstFilters) {
+                            saveSnapshotAsync(
+                                configUrl = resolveActiveConfigUrl(),
+                                siteKey = site.key,
+                                classes = classes,
+                                filtersByClass = filtersByClass,
+                                selectedClassId = targetClassId,
+                                items = deduplicated,
+                                page = resolvedPage,
+                                pageCount = resolvedPageCount,
+                            )
+                        }
                     }
                 } else if (home.list.isNotEmpty()) {
                     // 无分类的站点，直接用 homeContent 返回的推荐列表
@@ -477,6 +537,16 @@ class HomeViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(items = deduplicated, page = 1, pageCount = 1)
                     }
+                    saveSnapshotAsync(
+                        configUrl = resolveActiveConfigUrl(),
+                        siteKey = site.key,
+                        classes = classes,
+                        filtersByClass = filtersByClass,
+                        selectedClassId = "",
+                        items = deduplicated,
+                        page = 1,
+                        pageCount = 1,
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -546,6 +616,10 @@ class HomeViewModel @Inject constructor(
         if (_uiState.value.isRefreshingSubscription) return
         loadJob?.cancel()
         refreshJob?.cancel()
+        homeGeneration++
+        listGeneration++
+        categoryCache.clear()
+        repository.clearResultCache()
         viewModelScope.launch {
             // Node.js 源有全局 loading，不再额外弹“正在刷新订阅”提示
             val nodeSource = vodConfig.isNodeSource()
@@ -603,68 +677,283 @@ class HomeViewModel @Inject constructor(
         if (current.page >= current.pageCount) return
 
         val filters = current.currentSelectedFilters
+        val listGen = listGeneration
         viewModelScope.launch {
-            loadCategory(site, classId, page = current.page + 1, filters = filters)
+            loadCategory(site, classId, page = current.page + 1, filters = filters, expectedGen = listGen)
         }
     }
 
-    private fun loadHome(site: Site) {
+    private fun resolveActiveConfigUrl(): String =
+        _uiState.value.activeConfigUrl.ifBlank { settings.currentConfigUrl }
+
+    private suspend fun tryShowSnapshotWhileBlocked(site: Site) {
+        val current = _uiState.value
+        if (current.currentSite?.key == site.key && current.items.isNotEmpty()) return
+        val snapshot = repository.loadHomeSnapshot(resolveActiveConfigUrl(), site.key) ?: return
+        val initialSelected = buildInitialSelectedFilters(snapshot.filtersByClass)
+        _uiState.update {
+            it.copy(
+                currentSite = site,
+                classes = snapshot.classes,
+                selectedClassId = snapshot.selectedClassId,
+                filtersByClass = snapshot.filtersByClass,
+                selectedFiltersByClass = initialSelected,
+                items = snapshot.items,
+                page = snapshot.page,
+                pageCount = snapshot.pageCount,
+                isLoading = false,
+                isLoadingMore = false,
+                error = null,
+            )
+        }
+    }
+
+    private fun saveSnapshotAsync(
+        configUrl: String,
+        siteKey: String,
+        classes: List<VodClass>,
+        filtersByClass: Map<String, List<VodFilter>>,
+        selectedClassId: String,
+        items: List<Vod>,
+        page: Int,
+        pageCount: Int,
+    ) {
+        if (siteKey.isBlank() || (classes.isEmpty() && items.isEmpty())) return
+        viewModelScope.launch {
+            repository.saveHomeSnapshot(
+                HomeSnapshot(
+                    configUrl = configUrl,
+                    siteKey = siteKey,
+                    classes = classes,
+                    filtersByClass = filtersByClass,
+                    selectedClassId = selectedClassId,
+                    items = items,
+                    page = page,
+                    pageCount = pageCount,
+                    savedAtMs = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    private fun loadHome(site: Site, forceRefresh: Boolean = false) {
         loadJob?.cancel()
         refreshJob?.cancel()
-        // 站点变了：分类体系与内容都不同，旧数据没必要留着（key 已带 siteKey，清空只为省内存/防陈旧）
-        categoryCache.clear()
+        val homeGen = ++homeGeneration
+        listGeneration++
+
         loadJob = viewModelScope.launch {
-            // 切换站点/刷新时，首先更新 currentSite，并彻底清空旧站点的分类与数据，进入 loading 骨架屏
-            _uiState.update {
-                it.copy(
-                    currentSite = site,
-                    classes = emptyList(),
-                    selectedClassId = "",
-                    filtersByClass = emptyMap(),
-                    selectedFiltersByClass = emptyMap(),
-                    items = emptyList(),
-                    isLoading = true,
-                    isLoadingMore = false,
-                    error = null,
-                    page = 1,
-                    pageCount = 1,
-                )
+            val activeUrl = resolveActiveConfigUrl()
+            val alreadyShowingItems = _uiState.value.currentSite?.key == site.key &&
+                _uiState.value.items.isNotEmpty()
+            var hasSnapshotOnScreen = alreadyShowingItems
+
+            if (!forceRefresh && !alreadyShowingItems) {
+                val snapshot = repository.loadHomeSnapshot(activeUrl, site.key)
+                if (homeGen != homeGeneration) return@launch
+                if (snapshot != null) {
+                    hasSnapshotOnScreen = true
+                    val initialSelected = buildInitialSelectedFilters(snapshot.filtersByClass)
+                    _uiState.update {
+                        it.copy(
+                            currentSite = site,
+                            classes = snapshot.classes,
+                            selectedClassId = snapshot.selectedClassId,
+                            filtersByClass = snapshot.filtersByClass,
+                            selectedFiltersByClass = initialSelected,
+                            items = snapshot.items,
+                            page = snapshot.page,
+                            pageCount = snapshot.pageCount,
+                            isLoading = false,
+                            isLoadingMore = false,
+                            error = null,
+                        )
+                    }
+                }
             }
 
-            val res = repository.getHomeContent(site)
+            if (!hasSnapshotOnScreen) {
+                // 无可用快照时清空旧站点内容，进入骨架屏
+                _uiState.update {
+                    it.copy(
+                        currentSite = site,
+                        classes = emptyList(),
+                        selectedClassId = "",
+                        filtersByClass = emptyMap(),
+                        selectedFiltersByClass = emptyMap(),
+                        items = emptyList(),
+                        isLoading = true,
+                        isLoadingMore = false,
+                        error = null,
+                        page = 1,
+                        pageCount = 1,
+                    )
+                }
+            }
+
+            val res = repository.getHomeContent(site, forceRefresh = forceRefresh)
+            if (homeGen != homeGeneration) return@launch
+
             val classes = res.classes
             val firstClassId = classes.firstOrNull()?.typeId.orEmpty()
             val filtersByClass = buildFiltersByClass(res)
             val initialSelected = buildInitialSelectedFilters(filtersByClass)
 
-            _uiState.update {
-                it.copy(
-                    classes = classes,
-                    selectedClassId = firstClassId,
-                    filtersByClass = filtersByClass,
-                    selectedFiltersByClass = initialSelected,
-                    isLoading = firstClassId.isNotEmpty(),
-                )
+            if (classes.isEmpty() && res.list.isEmpty() && hasSnapshotOnScreen) {
+                _uiState.update { it.copy(isLoading = false, isLoadingMore = false) }
+                return@launch
             }
 
             if (firstClassId.isNotEmpty()) {
-                loadCategory(
+                val firstFilters = initialSelected[firstClassId].orEmpty()
+                val memCached = if (!forceRefresh) {
+                    categoryCache[cacheKey(site.key, firstClassId, firstFilters)]
+                } else {
+                    null
+                }
+                if (memCached != null) {
+                    _uiState.update {
+                        it.copy(
+                            currentSite = site,
+                            classes = classes,
+                            selectedClassId = firstClassId,
+                            filtersByClass = filtersByClass,
+                            selectedFiltersByClass = initialSelected,
+                            items = memCached.items,
+                            page = memCached.page,
+                            pageCount = memCached.pageCount,
+                            isLoading = false,
+                            isLoadingMore = false,
+                            error = null,
+                        )
+                    }
+                    saveSnapshotAsync(
+                        configUrl = activeUrl,
+                        siteKey = site.key,
+                        classes = classes,
+                        filtersByClass = filtersByClass,
+                        selectedClassId = firstClassId,
+                        items = memCached.items,
+                        page = memCached.page,
+                        pageCount = memCached.pageCount,
+                    )
+                    return@launch
+                }
+
+                if (!hasSnapshotOnScreen) {
+                    _uiState.update {
+                        it.copy(
+                            classes = classes,
+                            selectedClassId = firstClassId,
+                            filtersByClass = filtersByClass,
+                            selectedFiltersByClass = initialSelected,
+                            isLoading = true,
+                        )
+                    }
+                }
+
+                val listGen = listGeneration
+                val catRes = repository.getCategoryContent(
                     site = site,
-                    classId = firstClassId,
-                    page = 1,
-                    filters = initialSelected[firstClassId].orEmpty(),
+                    tid = firstClassId,
+                    pg = 1,
+                    extend = firstFilters,
+                    forceRefresh = forceRefresh,
+                )
+                if (homeGen != homeGeneration || listGen != listGeneration) return@launch
+
+                if (catRes.list.isEmpty()) {
+                    if (hasSnapshotOnScreen) {
+                        _uiState.update { it.copy(isLoading = false, isLoadingMore = false) }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                currentSite = site,
+                                classes = classes,
+                                selectedClassId = firstClassId,
+                                filtersByClass = filtersByClass,
+                                selectedFiltersByClass = initialSelected,
+                                items = emptyList(),
+                                page = 1,
+                                pageCount = 1,
+                                isLoading = false,
+                                isLoadingMore = false,
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                val deduplicated = catRes.list.distinctBy { item -> "${item.siteKey.ifEmpty { site.key }}_${item.vodId}" }
+                val resolvedPage = catRes.page.coerceAtLeast(1)
+                val resolvedPageCount = catRes.pageCount.coerceAtLeast(1)
+                _uiState.update {
+                    it.copy(
+                        currentSite = site,
+                        classes = classes,
+                        selectedClassId = firstClassId,
+                        filtersByClass = filtersByClass,
+                        selectedFiltersByClass = initialSelected,
+                        items = deduplicated,
+                        page = resolvedPage,
+                        pageCount = resolvedPageCount,
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = null,
+                    )
+                }
+                cacheCategory(site.key, firstClassId, firstFilters, deduplicated, resolvedPage, resolvedPageCount)
+                saveSnapshotAsync(
+                    configUrl = activeUrl,
+                    siteKey = site.key,
+                    classes = classes,
+                    filtersByClass = filtersByClass,
+                    selectedClassId = firstClassId,
+                    items = deduplicated,
+                    page = resolvedPage,
+                    pageCount = resolvedPageCount,
                 )
             } else if (res.list.isNotEmpty()) {
                 // 部分站点直接在 homeContent 返回推荐视频
                 val deduplicated = res.list.distinctBy { item -> "${item.siteKey.ifEmpty { site.key }}_${item.vodId}" }
                 _uiState.update {
                     it.copy(
+                        currentSite = site,
+                        classes = classes,
+                        selectedClassId = "",
+                        filtersByClass = filtersByClass,
+                        selectedFiltersByClass = initialSelected,
                         items = deduplicated,
+                        page = 1,
+                        pageCount = 1,
                         isLoading = false,
+                        isLoadingMore = false,
+                        error = null,
                     )
                 }
+                saveSnapshotAsync(
+                    configUrl = activeUrl,
+                    siteKey = site.key,
+                    classes = classes,
+                    filtersByClass = filtersByClass,
+                    selectedClassId = "",
+                    items = deduplicated,
+                    page = 1,
+                    pageCount = 1,
+                )
             } else {
-                _uiState.update { it.copy(isLoading = false) }
+                _uiState.update {
+                    it.copy(
+                        currentSite = site,
+                        classes = classes,
+                        selectedClassId = "",
+                        filtersByClass = filtersByClass,
+                        selectedFiltersByClass = initialSelected,
+                        items = emptyList(),
+                        isLoading = false,
+                        isLoadingMore = false,
+                    )
+                }
             }
         }
     }
@@ -706,6 +995,7 @@ class HomeViewModel @Inject constructor(
         classId: String,
         page: Int,
         filters: Map<String, String> = emptyMap(),
+        expectedGen: Long = listGeneration,
     ) {
         val isFirst = page == 1
         _uiState.update {
@@ -717,7 +1007,8 @@ class HomeViewModel @Inject constructor(
 
         // 请求返回时用户已切到别的站点、分类或筛选条件：丢弃过期结果，避免旧数据覆盖当前列表
         val latest = _uiState.value
-        if (site.key != latest.currentSite?.key ||
+        if (expectedGen != listGeneration ||
+            site.key != latest.currentSite?.key ||
             classId != latest.selectedClassId ||
             filters != latest.currentSelectedFilters
         ) {

@@ -99,4 +99,13 @@ class DoubanApiTest {
         // 片名空白的脏数据直接丢弃
         assertNull(resp.interests[1].toWishItem())
     }
+
+    @Test
+    fun `识别豆瓣图片 CDN 域名`() {
+        assertTrue(DoubanApi.isDoubanImageUrl("https://img2.doubanio.com/view/photo/l.webp"))
+        assertTrue(DoubanApi.isDoubanImageUrl("https://doubanio.com/a.jpg"))
+        assertEquals(false, DoubanApi.isDoubanImageUrl("https://image.tmdb.org/t/p/w780/x.jpg"))
+        assertEquals(false, DoubanApi.isDoubanImageUrl("https://evil-doubanio.com/x.jpg"))
+        assertEquals(false, DoubanApi.isDoubanImageUrl(""))
+    }
 }

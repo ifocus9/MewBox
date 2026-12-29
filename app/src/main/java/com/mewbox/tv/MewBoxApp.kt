@@ -12,6 +12,7 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.mewbox.tv.api.cache.StableImageKeyInterceptor
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.api.net.LocalMessageBridge
 import com.mewbox.tv.ui.theme.applyApplicationNightMode
@@ -36,6 +37,7 @@ class MewBoxApp : Application(), SingletonImageLoader.Factory {
         }
         return ImageLoader.Builder(context)
             .components {
+                add(StableImageKeyInterceptor)
                 add(OkHttpNetworkFetcherFactory(clientFactory))
             }
             .memoryCache {

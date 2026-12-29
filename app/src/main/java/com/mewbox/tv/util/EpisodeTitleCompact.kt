@@ -106,17 +106,24 @@ object EpisodeTitleCompact {
     /**
      * 按精简开关返回与 [episodes] 一一对应的展示名。
      * 关闭时直接返回原名，不做任何处理。
+     *
+     * @param keepSize 开启后保留原文件名中的资源体积标记（如 `[4.2GB]`）。
      */
-    fun displayNames(episodes: List<Episode>, compact: Boolean): List<String> {
+    fun displayNames(
+        episodes: List<Episode>,
+        compact: Boolean,
+        keepSize: Boolean = false,
+    ): List<String> {
         if (episodes.isEmpty()) return emptyList()
         val raw = episodes.map { it.name }
         if (!compact) return raw
-        return compactForDisplay(raw)
+        return compactForDisplay(raw, keepSize)
     }
 
-    /** 列表展示用：优先不带体积，只有去掉体积后出现重名（同一集多版本）才保留。 */
-    fun compactForDisplay(rawNames: List<String>): List<String> {
+    /** 列表展示用：默认优先不带体积，只有去掉体积后出现重名（同一集多版本）才保留；[keepSize] 为 true 时始终保留体积。 */
+    fun compactForDisplay(rawNames: List<String>, keepSize: Boolean = false): List<String> {
         val withSize = compact(rawNames, true)
+        if (keepSize) return withSize
         val withoutSize = compact(rawNames, false)
         if (withoutSize.size != withSize.size) return withSize
         for (i in withSize.indices) {

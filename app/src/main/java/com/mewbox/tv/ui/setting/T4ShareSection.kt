@@ -59,7 +59,7 @@ fun T4ShareSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "T4 后台服务",
+                text = "T4服务",
                 fontSize = 16.sp,
                 color = TextPrimary,
                 fontWeight = FontWeight.Normal,

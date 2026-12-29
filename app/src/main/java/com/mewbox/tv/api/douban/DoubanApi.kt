@@ -17,6 +17,16 @@ import javax.inject.Inject
 import javax.inject.Named
 import javax.inject.Singleton
 
+/** 豆瓣用户影视兴趣状态（对应 Frodo `/interests` 的 `status` 参数）。 */
+enum class DoubanInterestStatus(val apiValue: String) {
+    /** 想看 */
+    MARK("mark"),
+    /** 在看 */
+    DOING("doing"),
+    /** 看过 */
+    DONE("done"),
+}
+
 /** Frodo 接口错误归一化：签名失效 / 限流 / HTTP 错误，均带可直接展示的中文文案。 */
 class DoubanApiException(
     val kind: Kind,
@@ -50,7 +60,12 @@ class DoubanApi @Inject constructor(
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    suspend fun interests(uid: String, start: Int, count: Int = PAGE_SIZE): DoubanInterestsResponse =
+    suspend fun interests(
+        uid: String,
+        start: Int,
+        count: Int = PAGE_SIZE,
+        status: DoubanInterestStatus = DoubanInterestStatus.MARK,
+    ): DoubanInterestsResponse =
         withContext(Dispatchers.IO) {
             val path = "/api/v2/user/$uid/interests"
             val ts = System.currentTimeMillis() / 1000
@@ -60,7 +75,7 @@ class DoubanApi @Inject constructor(
                 .host(HOST)
                 .encodedPath(path)
                 .addQueryParameter("type", "movie")
-                .addQueryParameter("status", "mark")
+                .addQueryParameter("status", status.apiValue)
                 .addQueryParameter("start", start.toString())
                 .addQueryParameter("count", count.toString())
                 .addQueryParameter("apiKey", API_KEY)
@@ -111,6 +126,14 @@ class DoubanApi @Inject constructor(
         const val DOUBAN_REFERER = "https://movie.douban.com/"
         /** 豆瓣图片 CDN 专用 UA：其防盗链同时校验 UA，okhttp UA 会被 403。 */
         const val BROWSER_UA = "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+
+        /** 判断是否为豆瓣图片 CDN 地址（加载时需附带 Referer 与浏览器 UA）。 */
+        fun isDoubanImageUrl(url: String): Boolean {
+            if (url.isBlank()) return false
+            val host = runCatching { java.net.URI(url).host.orEmpty().lowercase() }.getOrDefault("")
+            return host == "doubanio.com" || host.endsWith(".doubanio.com")
+        }
+
         private const val HOST = "frodo.douban.com"
         private const val API_KEY = "0dad551ec0f84ed02907ff5c42e8ec70"
         internal const val SECRET = "bf7dddc7c9cfe6f7"

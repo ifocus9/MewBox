@@ -54,9 +54,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mewbox.tv.BuildConfig
+import com.mewbox.tv.bean.AiConfig
 import com.mewbox.tv.bean.AppMode
 import com.mewbox.tv.ui.components.SubscriptionHistoryDialog
 
@@ -67,8 +68,10 @@ fun SettingsScreen(
     /** 切换/新增订阅后立刻跳回首页：Node.js 加载 loading 由全局浮层展示在首页上 */
     onSwitchToHome: () -> Unit = {},
     onNavigateToTmdb: () -> Unit = {},
+    onNavigateToAi: () -> Unit = {},
     onNavigateToArchive: () -> Unit = {},
     onNavigateToWebDav: () -> Unit = {},
+    onNavigateToSmb: () -> Unit = {},
     onSwitchToReaderMode: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
@@ -236,9 +239,15 @@ fun SettingsScreen(
                     )
                     SettingDivider()
                     SettingRow(
-                        title = "TMDB 设置",
+                        title = "TMDB",
                         value = if (state.tmdbConfig.enable) "已开启" else "已关闭",
                         onClick = onNavigateToTmdb,
+                    )
+                    SettingDivider()
+                    SettingRow(
+                        title = "AI 大模型",
+                        value = aiSettingSummary(state.aiConfig),
+                        onClick = onNavigateToAi,
                     )
                     SettingDivider()
                     SettingRow(
@@ -248,15 +257,21 @@ fun SettingsScreen(
                     )
                     SettingDivider()
                     SettingRow(
-                        title = "观影与阅读记录",
+                        title = "历史记录",
                         value = if (state.archiveTotalCount > 0) "${state.archiveTotalCount} 条" else "",
                         onClick = onNavigateToArchive,
                     )
                     SettingDivider()
                     SettingRow(
-                        title = "WebDAV 云同步",
+                        title = "WebDAV同步",
                         value = if (state.webDavEnabled) "已开启" else "未开启",
                         onClick = onNavigateToWebDav,
+                    )
+                    SettingDivider()
+                    SettingRow(
+                        title = "SMB共享",
+                        value = if (state.smbConnectionCount > 0) "${state.smbConnectionCount} 台设备" else "未配置",
+                        onClick = onNavigateToSmb,
                     )
                 }
             }
@@ -281,6 +296,12 @@ fun SettingsScreen(
             Column {
                 SettingSectionLabel("通用")
                 SettingCard {
+                    SettingSwitchRow(
+                        title = "小窗播放",
+                        checked = state.autoPipEnabled,
+                        onCheckedChange = viewModel::setAutoPipEnabled,
+                    )
+                    SettingDivider()
                     SettingRow(
                         title = "缓存",
                         value = state.cacheSize,
@@ -431,4 +452,10 @@ private fun SubscriptionRow(
             )
         }
     }
+}
+
+private fun aiSettingSummary(config: AiConfig): String = when {
+    config.hasRemoteModel -> config.modelId.ifBlank { config.provider.displayName }
+    config.episodePurifyEnabled || config.searchTitlePurifyEnabled -> "本地规则"
+    else -> "未配置"
 }
