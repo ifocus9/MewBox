@@ -290,6 +290,9 @@ fun HistoryScreen(
                                                 onDeleteClick = {
                                                     viewModel.deleteHistory(history.key)
                                                 },
+                                                onCoverLoadFailed = {
+                                                    viewModel.requestCoverBackfill(history)
+                                                },
                                                 modifier = Modifier.animateItem(),
                                             )
                                         }
@@ -473,6 +476,7 @@ private fun HistoryItemCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    onCoverLoadFailed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -517,6 +521,7 @@ private fun HistoryItemCard(
                         onState = { state ->
                             if (state is AsyncImagePainter.State.Error) {
                                 loadFailed = true
+                                onCoverLoadFailed()
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
