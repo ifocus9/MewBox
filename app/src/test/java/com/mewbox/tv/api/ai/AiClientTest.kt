@@ -12,6 +12,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import okio.Buffer
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -139,6 +141,132 @@ class AiClientTest {
         )
         assertNull(AiClient.parseStringArray("""["01"]""", 2))
         assertNull(AiClient.parseStringArray("不是合法JSON", 2))
+    }
+
+    private fun requestBodyText(request: Request): String {
+        val buffer = Buffer()
+        request.body?.writeTo(buffer)
+        return buffer.readUtf8()
+    }
+
+    @Test
+    fun `chat request disables thinking for known providers only`() {
+        val sensenovaBody = requestBodyText(
+            AiClient.buildRequest(
+                AiProtocol.OPENAI_CHAT,
+                "https://token.sensenova.cn/v1",
+                "sensenova-6.8-flash-lite",
+                "sk-test",
+                "sys",
+                "user",
+                128,
+            ),
+        )
+        assertTrue(sensenovaBody.contains(""""thinking":{"type":"disabled"}"""))
+        assertTrue(sensenovaBody.contains(""""reasoning_effort":"none""""))
+
+        val glmThinkingBody = requestBodyText(
+            AiClient.buildRequest(
+                AiProtocol.OPENAI_CHAT,
+                "https://open.bigmodel.cn/api/paas/v4",
+                "glm-4.7-flash",
+                "sk-test",
+                "sys",
+                "user",
+                128,
+            ),
+        )
+        assertTrue(glmThinkingBody.contains(""""thinking":{"type":"disabled"}"""))
+
+        // 旧版 glm-4-flash 不支持 thinking 参数，不能发。
+        val glmLegacyBody = requestBodyText(
+            AiClient.buildRequest(
+                AiProtocol.OPENAI_CHAT,
+                "https://open.bigmodel.cn/api/paas/v4",
+                "glm-4-flash-250414",
+                "sk-test",
+                "sys",
+                "user",
+                128,
+            ),
+        )
+        assertFalse(glmLegacyBody.contains("thinking"))
+
+        val siliconFlowBody = requestBodyText(
+            AiClient.buildRequest(
+                AiProtocol.OPENAI_CHAT,
+                "https://api.siliconflow.cn/v1",
+                "Qwen/Qwen3-8B",
+                "sk-test",
+                "sys",
+                "user",
+                128,
+            ),
+        )
+        assertTrue(siliconFlowBody.contains(""""enable_thinking":false"""))
+
+        // 本地 Ollama 等未知服务不发任何非标准字段。
+        val localBody = requestBodyText(
+            AiClient.buildRequest(
+                AiProtocol.OPENAI_CHAT,
+                "http://192.168.1.50:11434/v1",
+                "qwen2.5:7b",
+                "ollama",
+                "sys",
+                "user",
+                128,
+            ),
+        )
+        assertFalse(localBody.contains("thinking"))
+    }
+
+    @Test
+    fun `describeParseFailure surfaces truncation and embedded errors`() {
+        assertTrue(
+            AiClient.describeParseFailure(
+                """{"choices":[{"message":{"content":"","reasoning":"思考中"},"finish_reason":"length"}]}""",
+            ).contains("finish_reason=length"),
+        )
+        assertTrue(
+            AiClient.describeParseFailure(
+                """{"error":{"message":"model not found"}}""",
+            ).contains("model not found"),
+        )
+        assertEquals(
+            "未能从模型响应中解析到文本内容",
+            AiClient.describeParseFailure("""{"choices":[]}"""),
+        )
+    }
+
+    @Test
+    fun `testConnection gives reasoning models enough output budget`() = runBlocking {
+        var capturedBody = ""
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                capturedBody = requestBodyText(chain.request())
+                val body = """{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"""
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val result = AiClient(client).testConnection(
+            AiConfig(
+                protocol = AiProtocol.OPENAI_CHAT,
+                baseUrl = "https://token.sensenova.cn/v1",
+                modelId = "sensenova-6.8-flash-lite",
+                apiKey = "sk-test",
+            ),
+        )
+
+        assertTrue(result.isSuccess)
+        assertTrue(capturedBody.contains(""""max_tokens":512"""))
+        assertTrue(capturedBody.contains(""""thinking":{"type":"disabled"}"""))
     }
 
     @Test

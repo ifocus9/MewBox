@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
@@ -53,9 +54,9 @@ class AiClient @Inject constructor(
     private val testClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
-            .callTimeout(18, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
             .build()
     }
 
@@ -83,7 +84,9 @@ class AiClient @Inject constructor(
             apiKey = apiKey,
             systemPrompt = "你是连通性测试助手。",
             userPrompt = "请只回复 OK",
-            maxTokens = 16,
+            // 思考型模型的思考内容也计入 max_tokens，上限太小会在输出正文前被截断，
+            // 表现为 content 为空、解析不到文本（如商汤 sensenova-6.8-flash-lite 默认开思考）。
+            maxTokens = 512,
         )
         result.map {
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
@@ -199,7 +202,7 @@ class AiClient @Inject constructor(
                     return Result.failure(IOException(formatHttpError(response.code, body)))
                 }
                 val text = extractResponseText(protocol, body)
-                    ?: return Result.failure(IOException("未能从模型响应中解析到文本内容"))
+                    ?: return Result.failure(IOException(describeParseFailure(body)))
                 Result.success(text)
             }
         } catch (e: CancellationException) {
@@ -331,7 +334,7 @@ class AiClient @Inject constructor(
             val endpoint = resolveEndpoint(protocol, baseUrl, modelId)
             val parsedUrl = endpoint.toHttpUrlOrNull()
                 ?: throw IllegalArgumentException("无法解析请求地址：$endpoint")
-            val bodyString = buildRequestBody(protocol, modelId, systemPrompt, userPrompt, maxTokens)
+            val bodyString = buildRequestBody(protocol, baseUrl, modelId, systemPrompt, userPrompt, maxTokens)
             val builder = Request.Builder()
                 .url(parsedUrl)
                 .post(bodyString.toRequestBody(JSON_MEDIA_TYPE))
@@ -354,6 +357,7 @@ class AiClient @Inject constructor(
 
         internal fun buildRequestBody(
             protocol: AiProtocol,
+            baseUrl: String,
             modelId: String,
             systemPrompt: String,
             userPrompt: String,
@@ -364,6 +368,7 @@ class AiClient @Inject constructor(
                     put("model", modelId)
                     put("temperature", 0.1)
                     put("max_tokens", maxTokens)
+                    putThinkingOffParams(baseUrl, modelId)
                     putJsonArray("messages") {
                         add(buildJsonObject {
                             put("role", "system")
@@ -380,6 +385,11 @@ class AiClient @Inject constructor(
                     put("instructions", systemPrompt)
                     put("input", userPrompt)
                     put("max_output_tokens", maxTokens)
+                    // 商汤 Responses 接口不支持 thinking 字段，关思考走 reasoning.effort=none；
+                    // 其他服务商不发，避免严格校验的接口因未知取值报错。
+                    if (hostOf(baseUrl).endsWith("sensenova.cn")) {
+                        putJsonObject("reasoning") { put("effort", "none") }
+                    }
                 }
                 AiProtocol.ANTHROPIC_MESSAGES -> buildJsonObject {
                     put("model", modelId)
@@ -414,6 +424,67 @@ class AiClient @Inject constructor(
                 }
             }
             return obj.toString()
+        }
+
+        private fun hostOf(baseUrl: String): String =
+            baseUrl.trim().toHttpUrlOrNull()?.host?.lowercase().orEmpty()
+
+        /**
+         * 标题净化是格式转换类简单任务，不需要模型思考：思考既拖慢批量净化，
+         * 又会占用 max_tokens 把正文截断。按服务商各自的非标准参数关思考，
+         * 只对已知支持的域名/模型发送，避免未知字段让严格校验的接口报错。
+         */
+        private fun JsonObjectBuilder.putThinkingOffParams(baseUrl: String, modelId: String) {
+            val host = hostOf(baseUrl)
+            val model = modelId.trim().lowercase()
+            when {
+                // 商汤日日新：默认开思考，thinking.type=disabled 或 reasoning_effort=none 均可关闭。
+                host.endsWith("sensenova.cn") -> {
+                    putJsonObject("thinking") { put("type", "disabled") }
+                    put("reasoning_effort", "none")
+                }
+                // 智谱：thinking 参数仅 GLM-4.5 及以上支持，旧版 glm-4-flash 不发。
+                host.endsWith("bigmodel.cn") && isThinkingCapableGlm(model) -> {
+                    putJsonObject("thinking") { put("type", "disabled") }
+                }
+                // 硅基流动 / 阿里云百炼：混合思考的 Qwen3 系用 enable_thinking 布尔开关。
+                (host.endsWith("siliconflow.cn") || host.endsWith("aliyuncs.com")) &&
+                    model.contains("qwen3") -> {
+                    put("enable_thinking", false)
+                }
+            }
+        }
+
+        private fun isThinkingCapableGlm(model: String): Boolean {
+            val version = Regex("""glm-(\d+)(?:\.(\d+))?""").find(model) ?: return false
+            val major = version.groupValues[1].toIntOrNull() ?: return false
+            val minor = version.groupValues[2].toIntOrNull() ?: 0
+            return major > 4 || (major == 4 && minor >= 5)
+        }
+
+        /**
+         * HTTP 成功但解析不到正文时，给出可行动的原因，而不是笼统的解析失败：
+         * 优先透传响应体里的 error，其次指出 finish_reason=length 的截断。
+         */
+        internal fun describeParseFailure(responseBody: String): String {
+            val root = runCatching { json.parseToJsonElement(responseBody).jsonObject }.getOrNull()
+                ?: return "未能从模型响应中解析到文本内容"
+            val errorMessage = when (val err = root["error"]) {
+                is JsonObject -> err["message"]?.let { it as? JsonPrimitive }?.contentOrNull
+                is JsonPrimitive -> err.contentOrNull
+                else -> null
+            }?.takeIf { it.isNotBlank() }?.take(160)
+            if (errorMessage != null) {
+                return "模型接口返回错误：$errorMessage"
+            }
+            val finishReason = (root["choices"] as? JsonArray)
+                ?.firstOrNull()?.let { it as? JsonObject }
+                ?.get("finish_reason")?.let { it as? JsonPrimitive }?.contentOrNull
+            return if (finishReason == "length") {
+                "模型输出被截断（finish_reason=length），正文为空；思考型模型请关闭思考或调大输出上限"
+            } else {
+                "未能从模型响应中解析到文本内容"
+            }
         }
 
         internal fun extractResponseText(protocol: AiProtocol, responseBody: String): String? {
