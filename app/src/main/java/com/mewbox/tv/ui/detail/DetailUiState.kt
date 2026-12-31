@@ -3,6 +3,7 @@ package com.mewbox.tv.ui.detail
 import com.mewbox.tv.api.tmdb.bean.TmdbDetail
 import com.mewbox.tv.api.tmdb.bean.TmdbEpisode
 import com.mewbox.tv.api.tmdb.bean.TmdbMedia
+import com.mewbox.tv.bean.AiPurifyStatus
 import com.mewbox.tv.bean.Episode
 import com.mewbox.tv.bean.Flag
 import com.mewbox.tv.bean.PlayUrl
@@ -28,6 +29,8 @@ data class DetailUiState(
     val isCompactEpisodeTitle: Boolean = false,
     /** 当前选中线路经 AI 或本地规则净化后的展示集名（与 episodes 同序） */
     val episodeDisplayNames: List<String> = emptyList(),
+    /** 当前选中线路 AI 集名净化状态 */
+    val episodePurifyStatus: AiPurifyStatus = AiPurifyStatus.Hidden,
     val hasPreviousEpisode: Boolean = false,
     val hasNextEpisode: Boolean = false,
     val error: String? = null,

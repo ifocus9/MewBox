@@ -409,6 +409,7 @@ fun DetailScreen(
                                     isEpisodeReversed = state.isEpisodeReversed,
                                     isCompactEpisodeTitle = state.isCompactEpisodeTitle,
                                     episodeDisplayNames = state.episodeDisplayNames,
+                                    episodePurifyStatus = state.episodePurifyStatus,
                                     changeSources = state.changeSources,
                                     isSearchingChangeSources = state.isSearchingChangeSources,
                                     currentSiteKey = state.currentSite?.key ?: "",

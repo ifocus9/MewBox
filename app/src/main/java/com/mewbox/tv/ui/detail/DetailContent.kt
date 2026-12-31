@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.mewbox.tv.api.tmdb.bean.TmdbDetail
 import com.mewbox.tv.api.tmdb.bean.TmdbEpisode
+import com.mewbox.tv.bean.AiPurifyStatus
 import com.mewbox.tv.bean.Episode
 import com.mewbox.tv.bean.Flag
 import com.mewbox.tv.bean.Vod
@@ -40,6 +41,7 @@ fun DetailContent(
     isEpisodeReversed: Boolean,
     isCompactEpisodeTitle: Boolean,
     episodeDisplayNames: List<String> = emptyList(),
+    episodePurifyStatus: AiPurifyStatus = AiPurifyStatus.Hidden,
     changeSources: List<Vod>,
     isSearchingChangeSources: Boolean = false,
     currentSiteKey: String,
@@ -134,6 +136,7 @@ fun DetailContent(
                         isReversed = isEpisodeReversed,
                         isCompactEpisodeTitle = isCompactEpisodeTitle,
                         episodeDisplayNames = episodeDisplayNames,
+                        episodePurifyStatus = episodePurifyStatus,
                         onToggleReverse = onToggleReverse,
                         onToggleCompact = onToggleCompact,
                         onEpisodeClick = onSelectEpisode,

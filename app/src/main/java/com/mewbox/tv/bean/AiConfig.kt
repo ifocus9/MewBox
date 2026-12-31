@@ -35,3 +35,15 @@ data class AiConfig(
     val modelFingerprint: String
         get() = "${protocol.storageValue}|${baseUrl.trim().trimEnd('/')}|${modelId.trim()}"
 }
+
+/** AI 标题净化运行状态（仅在开启净化且配置了远程模型时展示） */
+sealed interface AiPurifyStatus {
+    data object Hidden : AiPurifyStatus
+    data object Running : AiPurifyStatus
+    data class Success(
+        val fromCache: Boolean = false,
+        val partial: Boolean = false,
+        val failureReason: String? = null,
+    ) : AiPurifyStatus
+    data class Fallback(val reason: String? = null) : AiPurifyStatus
+}

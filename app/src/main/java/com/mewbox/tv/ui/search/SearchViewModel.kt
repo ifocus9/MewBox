@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mewbox.tv.api.config.SettingsRepository
 import com.mewbox.tv.bean.AiConfig
+import com.mewbox.tv.bean.AiPurifyStatus
 import com.mewbox.tv.bean.Site
 import com.mewbox.tv.bean.Vod
 import com.mewbox.tv.catvod.SpiderRouter
@@ -37,6 +38,8 @@ data class SearchUiState(
     val results: List<Vod> = emptyList(),
     /** 净化后的搜索结果标题映射（key = "${siteKey}_${vodId}"） */
     val purifiedTitles: Map<String, String> = emptyMap(),
+    /** 当前搜索结果 AI 标题净化状态 */
+    val titlePurifyStatus: AiPurifyStatus = AiPurifyStatus.Hidden,
     val history: List<String> = emptyList(),
     val selectedSiteKey: String? = null,
     val searchTargetSiteKey: String? = null,
@@ -79,6 +82,16 @@ class SearchViewModel @Inject constructor(
     private var latestAiConfig: AiConfig = AiConfig()
     private val pendingPurifyLock = Any()
     private val pendingPurifyItems = ArrayList<Pair<String, String>>()
+    @Volatile
+    private var searchFirstBatchDispatched: Boolean = false
+    @Volatile
+    private var searchHasCacheHit: Boolean = false
+    @Volatile
+    private var searchHasRemoteSuccess: Boolean = false
+    @Volatile
+    private var searchHasRemoteFailure: Boolean = false
+    @Volatile
+    private var searchLastFailureReason: String? = null
 
     init {
         loadAvailableSites()
@@ -98,8 +111,13 @@ class SearchViewModel @Inject constructor(
                 latestAiConfig = config
                 if (!config.searchTitlePurifyEnabled) {
                     resetPurifyQueue()
-                    if (_uiState.value.purifiedTitles.isNotEmpty()) {
-                        _uiState.update { it.copy(purifiedTitles = emptyMap()) }
+                    if (_uiState.value.purifiedTitles.isNotEmpty() || _uiState.value.titlePurifyStatus !is AiPurifyStatus.Hidden) {
+                        _uiState.update {
+                            it.copy(
+                                purifiedTitles = emptyMap(),
+                                titlePurifyStatus = AiPurifyStatus.Hidden,
+                            )
+                        }
                     }
                     return@collect
                 }
@@ -120,6 +138,11 @@ class SearchViewModel @Inject constructor(
         purifySignal?.close()
         purifySignal = null
         pendingFlushRequested = false
+        searchFirstBatchDispatched = false
+        searchHasCacheHit = false
+        searchHasRemoteSuccess = false
+        searchHasRemoteFailure = false
+        searchLastFailureReason = null
         synchronized(pendingPurifyLock) { pendingPurifyItems.clear() }
     }
 
@@ -136,7 +159,25 @@ class SearchViewModel @Inject constructor(
                 misses.add(key to vod.vodName)
             }
         }
-        _uiState.update { it.copy(purifiedTitles = previews) }
+        val initialStatus = when {
+            !config.hasRemoteModel -> AiPurifyStatus.Hidden
+            misses.isEmpty() -> {
+                searchHasCacheHit = true
+                AiPurifyStatus.Success(fromCache = true)
+            }
+            else -> {
+                if (misses.size < results.size) {
+                    searchHasCacheHit = true
+                }
+                AiPurifyStatus.Running
+            }
+        }
+        _uiState.update {
+            it.copy(
+                purifiedTitles = previews,
+                titlePurifyStatus = initialStatus,
+            )
+        }
         if (misses.isNotEmpty()) {
             synchronized(pendingPurifyLock) { pendingPurifyItems.addAll(misses) }
             schedulePendingPurify(generation, config, flushNow = true)
@@ -167,31 +208,99 @@ class SearchViewModel @Inject constructor(
                     val queueSize = synchronized(pendingPurifyLock) { pendingPurifyItems.size }
                     if (queueSize == 0) {
                         pendingFlushRequested = false
+                        emitAggregatedPurifyStatus(generation)
                         break
                     }
-                    if (!pendingFlushRequested && queueSize < TitlePurificationService.SEARCH_BATCH_SIZE) {
+                    val currentBatchSize = if (!searchFirstBatchDispatched) {
+                        TitlePurificationService.SEARCH_FIRST_BATCH_SIZE
+                    } else {
+                        TitlePurificationService.SEARCH_BATCH_SIZE
+                    }
+                    if (!pendingFlushRequested && queueSize < currentBatchSize) {
                         delay(350L)
                         val afterDelaySize = synchronized(pendingPurifyLock) { pendingPurifyItems.size }
                         if (afterDelaySize == 0) {
                             pendingFlushRequested = false
+                            emitAggregatedPurifyStatus(generation)
                             break
                         }
                     }
                     val batch = synchronized(pendingPurifyLock) {
                         if (pendingPurifyItems.isEmpty()) return@synchronized emptyList()
-                        val take = minOf(TitlePurificationService.SEARCH_BATCH_SIZE, pendingPurifyItems.size)
+                        val batchSize = if (!searchFirstBatchDispatched) {
+                            TitlePurificationService.SEARCH_FIRST_BATCH_SIZE
+                        } else {
+                            TitlePurificationService.SEARCH_BATCH_SIZE
+                        }
+                        val take = minOf(batchSize, pendingPurifyItems.size)
+                        searchFirstBatchDispatched = true
                         ArrayList(pendingPurifyItems.subList(0, take)).also {
                             pendingPurifyItems.subList(0, take).clear()
                         }
                     }
                     if (batch.isEmpty()) break
+                    if (generation == searchGeneration && latestAiConfig.searchTitlePurifyEnabled && latestAiConfig.hasRemoteModel) {
+                        _uiState.update { state ->
+                            if (state.titlePurifyStatus is AiPurifyStatus.Running) state else state.copy(titlePurifyStatus = AiPurifyStatus.Running)
+                        }
+                    }
                     val purifiedByRaw = titlePurificationService.purifySearchTitlesRemote(
                         rawTitles = batch.map { it.second },
                         config = config,
+                        onStatusChange = { status ->
+                            if (generation != searchGeneration) return@purifySearchTitlesRemote
+                            when (status) {
+                                is AiPurifyStatus.Success -> {
+                                    if (status.fromCache) {
+                                        searchHasCacheHit = true
+                                    } else {
+                                        searchHasRemoteSuccess = true
+                                    }
+                                    if (status.partial) {
+                                        searchHasRemoteFailure = true
+                                        if (!status.failureReason.isNullOrBlank()) {
+                                            searchLastFailureReason = status.failureReason
+                                        }
+                                    }
+                                }
+                                is AiPurifyStatus.Fallback -> {
+                                    searchHasRemoteFailure = true
+                                    if (!status.reason.isNullOrBlank()) {
+                                        searchLastFailureReason = status.reason
+                                    }
+                                }
+                                AiPurifyStatus.Hidden,
+                                AiPurifyStatus.Running,
+                                -> Unit
+                            }
+                        },
                     )
                     applyPurifiedBatch(generation, batch, purifiedByRaw)
                 }
             }
+        }
+    }
+
+    private fun emitAggregatedPurifyStatus(generation: Long) {
+        if (generation != searchGeneration || !latestAiConfig.searchTitlePurifyEnabled || !latestAiConfig.hasRemoteModel) {
+            return
+        }
+        val anyAiResolved = searchHasCacheHit || searchHasRemoteSuccess
+        val status = when {
+            anyAiResolved && !searchHasRemoteFailure -> AiPurifyStatus.Success(
+                fromCache = !searchHasRemoteSuccess,
+                partial = false,
+            )
+            anyAiResolved -> AiPurifyStatus.Success(
+                fromCache = !searchHasRemoteSuccess,
+                partial = true,
+                failureReason = searchLastFailureReason,
+            )
+            searchHasRemoteFailure -> AiPurifyStatus.Fallback(reason = searchLastFailureReason)
+            else -> AiPurifyStatus.Hidden
+        }
+        _uiState.update { state ->
+            if (state.titlePurifyStatus == status) state else state.copy(titlePurifyStatus = status)
         }
     }
 
@@ -263,7 +372,13 @@ class SearchViewModel @Inject constructor(
         _searchPaused.value = false
         searchJob?.cancel()
         resetPurifyQueue()
-        _uiState.update { it.copy(hasSearched = false, isSearching = false) }
+        _uiState.update {
+            it.copy(
+                hasSearched = false,
+                isSearching = false,
+                titlePurifyStatus = AiPurifyStatus.Hidden,
+            )
+        }
     }
 
     fun toggleColumn() {
@@ -321,6 +436,7 @@ class SearchViewModel @Inject constructor(
                 isSearching = true,
                 results = emptyList(),
                 purifiedTitles = emptyMap(),
+                titlePurifyStatus = AiPurifyStatus.Hidden,
                 selectedSiteKey = null,
                 searchTargetSiteKey = siteKey,
                 history = newHistory,
@@ -352,16 +468,35 @@ class SearchViewModel @Inject constructor(
                                 remoteMisses.add(key to vod.vodName)
                             }
                         }
+                        if (aiConfig.hasRemoteModel && remoteMisses.size < uniqueVods.size) {
+                            searchHasCacheHit = true
+                        }
+                        val statusUpdate = when {
+                            !aiConfig.hasRemoteModel -> AiPurifyStatus.Hidden
+                            remoteMisses.isNotEmpty() -> AiPurifyStatus.Running
+                            purifyJob?.isActive != true &&
+                                synchronized(pendingPurifyLock) { pendingPurifyItems.isEmpty() } &&
+                                searchHasCacheHit &&
+                                !searchHasRemoteSuccess &&
+                                !searchHasRemoteFailure -> AiPurifyStatus.Success(fromCache = true)
+                            else -> null
+                        }
                         _uiState.update { state ->
                             state.copy(
                                 results = state.results + uniqueVods,
                                 purifiedTitles = state.purifiedTitles + previewBatch,
+                                titlePurifyStatus = statusUpdate ?: state.titlePurifyStatus,
                             )
                         }
                         if (remoteMisses.isNotEmpty()) {
                             val shouldFlushNow = synchronized(pendingPurifyLock) {
                                 pendingPurifyItems.addAll(remoteMisses)
-                                pendingPurifyItems.size >= TitlePurificationService.SEARCH_BATCH_SIZE
+                                val flushThreshold = if (!searchFirstBatchDispatched) {
+                                    TitlePurificationService.SEARCH_FIRST_BATCH_SIZE
+                                } else {
+                                    TitlePurificationService.SEARCH_BATCH_SIZE
+                                }
+                                pendingPurifyItems.size >= flushThreshold
                             }
                             schedulePendingPurify(generation, aiConfig, flushNow = shouldFlushNow)
                         }

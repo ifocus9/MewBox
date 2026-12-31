@@ -51,8 +51,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mewbox.tv.api.tmdb.bean.TmdbDetail
 import com.mewbox.tv.api.tmdb.bean.TmdbEpisode
+import com.mewbox.tv.bean.AiPurifyStatus
 import com.mewbox.tv.bean.Episode
 import com.mewbox.tv.bean.Flag
+import com.mewbox.tv.ui.components.AiPurifyStatusBadge
 import com.mewbox.tv.ui.components.EPISODE_SELECTED_BG_ALPHA
 import com.mewbox.tv.ui.components.EpisodePickerColors
 import com.mewbox.tv.ui.components.EpisodePickerContent
@@ -74,6 +76,7 @@ fun EpisodeRow(
     isReversed: Boolean,
     isCompactEpisodeTitle: Boolean,
     episodeDisplayNames: List<String> = emptyList(),
+    episodePurifyStatus: AiPurifyStatus = AiPurifyStatus.Hidden,
     onToggleReverse: () -> Unit,
     onToggleCompact: () -> Unit,
     onEpisodeClick: (Episode) -> Unit,
@@ -184,6 +187,12 @@ fun EpisodeRow(
                 maxLines = 1,
                 modifier = Modifier.padding(start = 8.dp),
             )
+            if (episodes.isNotEmpty() && episodePurifyStatus !is AiPurifyStatus.Hidden) {
+                AiPurifyStatusBadge(
+                    status = episodePurifyStatus,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
             Spacer(Modifier.width(8.dp))
             Row(
                 modifier = Modifier.weight(1f),

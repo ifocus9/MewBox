@@ -8,6 +8,7 @@ import com.mewbox.tv.api.tmdb.TmdbClient
 import com.mewbox.tv.api.tmdb.bean.TmdbDetail
 import com.mewbox.tv.api.tmdb.bean.TmdbMedia
 import com.mewbox.tv.bean.AiConfig
+import com.mewbox.tv.bean.AiPurifyStatus
 import com.mewbox.tv.bean.Episode
 import com.mewbox.tv.bean.Flag
 import com.mewbox.tv.bean.History
@@ -150,16 +151,43 @@ class DetailViewModel @Inject constructor(
         val flag = snapshot.selectedFlag
         val episodes = flag?.episodes.orEmpty()
         if (flag == null || episodes.isEmpty() || !snapshot.isCompactEpisodeTitle) {
-            if (snapshot.episodeDisplayNames.isNotEmpty()) {
-                _uiState.update { it.copy(episodeDisplayNames = emptyList()) }
+            if (snapshot.episodeDisplayNames.isNotEmpty() || snapshot.episodePurifyStatus !is AiPurifyStatus.Hidden) {
+                _uiState.update {
+                    it.copy(
+                        episodeDisplayNames = emptyList(),
+                        episodePurifyStatus = AiPurifyStatus.Hidden,
+                    )
+                }
             }
             return
         }
         val rawNames = episodes.map { it.name }
         val config = latestAiConfig.copy(episodePurifyEnabled = true)
         val (preview, cacheHit) = titlePurificationService.previewEpisodes(rawNames, config)
-        _uiState.update { it.copy(episodeDisplayNames = preview) }
-        if (cacheHit || !config.hasRemoteModel) return
+        if (!config.hasRemoteModel) {
+            _uiState.update {
+                it.copy(
+                    episodeDisplayNames = preview,
+                    episodePurifyStatus = AiPurifyStatus.Hidden,
+                )
+            }
+            return
+        }
+        if (cacheHit) {
+            _uiState.update {
+                it.copy(
+                    episodeDisplayNames = preview,
+                    episodePurifyStatus = AiPurifyStatus.Success(fromCache = true),
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                episodeDisplayNames = preview,
+                episodePurifyStatus = AiPurifyStatus.Running,
+            )
+        }
 
         val targetFlagName = flag.flag
         val vodName = snapshot.vod?.vodName.orEmpty()
@@ -173,6 +201,13 @@ class DetailViewModel @Inject constructor(
                     _uiState.update { cur ->
                         if (cur.isCompactEpisodeTitle && cur.selectedFlag?.flag == targetFlagName && partial.size == cur.selectedFlag.episodes.size) {
                             cur.copy(episodeDisplayNames = partial)
+                        } else cur
+                    }
+                },
+                onStatusChange = { status ->
+                    _uiState.update { cur ->
+                        if (cur.isCompactEpisodeTitle && cur.selectedFlag?.flag == targetFlagName) {
+                            cur.copy(episodePurifyStatus = status)
                         } else cur
                     }
                 },

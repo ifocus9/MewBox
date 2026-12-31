@@ -4,6 +4,7 @@ import com.mewbox.tv.api.ai.AiClient
 import com.mewbox.tv.api.ai.AiConfigRepository
 import com.mewbox.tv.api.ai.AiPurifyCache
 import com.mewbox.tv.bean.AiConfig
+import com.mewbox.tv.bean.AiPurifyStatus
 import com.mewbox.tv.util.EpisodeTitleCompact
 import com.mewbox.tv.util.SearchTitlePurifier
 import kotlinx.coroutines.CancellationException
@@ -96,28 +97,41 @@ class TitlePurificationService internal constructor(
         config: AiConfig,
         maxRemoteBatches: Int = MAX_REMOTE_EPISODE_BATCHES,
         onPartialUpdate: (List<String>) -> Unit = {},
+        onStatusChange: (AiPurifyStatus) -> Unit = {},
     ): List<String> = withContext(Dispatchers.IO) {
-        if (rawNames.isEmpty() || !config.episodePurifyEnabled) return@withContext rawNames
+        if (rawNames.isEmpty() || !config.episodePurifyEnabled) {
+            onStatusChange(AiPurifyStatus.Hidden)
+            return@withContext rawNames
+        }
         val localFallback = EpisodeTitleCompact.compactForDisplay(rawNames, keepSize = config.keepResourceSize)
-        if (!config.hasRemoteModel) return@withContext localFallback
+        if (!config.hasRemoteModel) {
+            onStatusChange(AiPurifyStatus.Hidden)
+            return@withContext localFallback
+        }
 
         val fingerprint = config.modelFingerprint
         val keepSize = config.keepResourceSize
         cache.getEpisodeBatch(fingerprint, keepSize, rawNames)?.let { cached ->
+            onStatusChange(AiPurifyStatus.Success(fromCache = true))
             onPartialUpdate(cached)
             return@withContext cached
         }
 
         val merged = localFallback.toMutableList()
         var allChunksResolved = true
+        var anyAiResolved = false
+        var anyRemoteSuccess = false
+        var lastFailureReason: String? = null
         var remoteCalls = 0
         var rateLimited = false
         var start = 0
         while (start < rawNames.size) {
-            val end = minOf(start + EPISODE_BATCH_SIZE, rawNames.size)
+            val batchSize = if (start == 0) EPISODE_FIRST_BATCH_SIZE else EPISODE_BATCH_SIZE
+            val end = minOf(start + batchSize, rawNames.size)
             val chunk = rawNames.subList(start, end)
             val chunkCached = cache.getEpisodeBatch(fingerprint, keepSize, chunk)
             if (chunkCached != null) {
+                anyAiResolved = true
                 for (i in chunkCached.indices) {
                     merged[start + i] = chunkCached[i].ifBlank { localFallback[start + i] }
                 }
@@ -133,6 +147,9 @@ class TitlePurificationService internal constructor(
             }
 
             remoteCalls++
+            if (remoteCalls == 1) {
+                onStatusChange(AiPurifyStatus.Running)
+            }
             try {
                 val result = runThrottled {
                     aiClient.purifyEpisodes(
@@ -145,6 +162,8 @@ class TitlePurificationService internal constructor(
                 }
                 result.fold(
                     onSuccess = { purifiedChunk ->
+                        anyAiResolved = true
+                        anyRemoteSuccess = true
                         val sanitized = purifiedChunk.mapIndexed { idx, value ->
                             value.ifBlank { localFallback[start + idx] }
                         }
@@ -156,6 +175,7 @@ class TitlePurificationService internal constructor(
                     },
                     onFailure = { err ->
                         allChunksResolved = false
+                        lastFailureReason = formatFailureReason(err)
                         if (isRateLimitError(err)) {
                             rateLimited = true
                             Timber.w(err, "AI 集名净化触发限流(429)，中止本轮后续分片: range=%d..%d", start, end)
@@ -171,9 +191,22 @@ class TitlePurificationService internal constructor(
         }
 
         val finalList = merged.toList()
-        if (allChunksResolved && rawNames.size > EPISODE_BATCH_SIZE) {
+        if (allChunksResolved && rawNames.size > EPISODE_FIRST_BATCH_SIZE) {
             cache.putEpisodeBatch(fingerprint, keepSize, rawNames, finalList)
         }
+        val finalStatus = when {
+            anyAiResolved && allChunksResolved -> AiPurifyStatus.Success(
+                fromCache = !anyRemoteSuccess,
+                partial = false,
+            )
+            anyAiResolved -> AiPurifyStatus.Success(
+                fromCache = !anyRemoteSuccess,
+                partial = true,
+                failureReason = lastFailureReason,
+            )
+            else -> AiPurifyStatus.Fallback(reason = lastFailureReason)
+        }
+        onStatusChange(finalStatus)
         finalList
     }
 
@@ -201,12 +234,20 @@ class TitlePurificationService internal constructor(
     suspend fun purifySearchTitlesRemote(
         rawTitles: List<String>,
         config: AiConfig,
+        onStatusChange: (AiPurifyStatus) -> Unit = {},
     ): Map<String, String> = withContext(Dispatchers.IO) {
-        if (rawTitles.isEmpty() || !config.searchTitlePurifyEnabled) return@withContext emptyMap()
+        if (rawTitles.isEmpty() || !config.searchTitlePurifyEnabled) {
+            onStatusChange(AiPurifyStatus.Hidden)
+            return@withContext emptyMap()
+        }
         val uniqueTitles = rawTitles.filter { it.isNotBlank() }.distinct()
-        if (uniqueTitles.isEmpty()) return@withContext emptyMap()
+        if (uniqueTitles.isEmpty()) {
+            onStatusChange(AiPurifyStatus.Hidden)
+            return@withContext emptyMap()
+        }
 
         if (!config.hasRemoteModel) {
+            onStatusChange(AiPurifyStatus.Hidden)
             return@withContext uniqueTitles.associateWith { SearchTitlePurifier.purifyLocal(it) }
         }
 
@@ -223,19 +264,33 @@ class TitlePurificationService internal constructor(
             }
         }
 
-        if (misses.isEmpty()) return@withContext resultMap
+        if (misses.isEmpty()) {
+            onStatusChange(AiPurifyStatus.Success(fromCache = true))
+            return@withContext resultMap
+        }
 
+        var anyAiResolved = resultMap.isNotEmpty()
+        var anyRemoteSuccess = false
+        var allResolved = true
+        var startedRemote = false
+        var lastFailureReason: String? = null
         var rateLimited = false
         var start = 0
         while (start < misses.size) {
-            val end = minOf(start + SEARCH_BATCH_SIZE, misses.size)
+            val batchSize = if (start == 0) SEARCH_FIRST_BATCH_SIZE else SEARCH_BATCH_SIZE
+            val end = minOf(start + batchSize, misses.size)
             val chunk = misses.subList(start, end)
             if (rateLimited) {
+                allResolved = false
                 for (raw in chunk) {
                     resultMap[raw] = SearchTitlePurifier.purifyLocal(raw)
                 }
                 start = end
                 continue
+            }
+            if (!startedRemote) {
+                startedRemote = true
+                onStatusChange(AiPurifyStatus.Running)
             }
             try {
                 val result = runThrottled {
@@ -243,6 +298,8 @@ class TitlePurificationService internal constructor(
                 }
                 result.fold(
                     onSuccess = { purifiedList ->
+                        anyAiResolved = true
+                        anyRemoteSuccess = true
                         val cacheEntries = LinkedHashMap<String, String>(chunk.size)
                         for (i in chunk.indices) {
                             val raw = chunk[i]
@@ -253,6 +310,8 @@ class TitlePurificationService internal constructor(
                         cache.putSearchTitles(fingerprint, cacheEntries)
                     },
                     onFailure = { err ->
+                        allResolved = false
+                        lastFailureReason = formatFailureReason(err)
                         if (isRateLimitError(err)) {
                             rateLimited = true
                             Timber.w(err, "AI 搜索标题净化触发限流(429)，中止本轮后续分片: count=%d", chunk.size)
@@ -269,6 +328,19 @@ class TitlePurificationService internal constructor(
             }
             start = end
         }
+        val finalStatus = when {
+            anyAiResolved && allResolved -> AiPurifyStatus.Success(
+                fromCache = !anyRemoteSuccess,
+                partial = false,
+            )
+            anyAiResolved -> AiPurifyStatus.Success(
+                fromCache = !anyRemoteSuccess,
+                partial = true,
+                failureReason = lastFailureReason,
+            )
+            else -> AiPurifyStatus.Fallback(reason = lastFailureReason)
+        }
+        onStatusChange(finalStatus)
         resultMap
     }
 
@@ -286,14 +358,21 @@ class TitlePurificationService internal constructor(
     private fun isRateLimitError(err: Throwable): Boolean =
         err.message?.contains("HTTP 429", ignoreCase = true) == true
 
+    private fun formatFailureReason(err: Throwable): String = when {
+        isRateLimitError(err) -> "请求过于频繁(429)"
+        else -> err.message?.trim()?.takeIf { it.isNotEmpty() }?.take(60) ?: "模型调用失败"
+    }
+
     companion object {
+        const val EPISODE_FIRST_BATCH_SIZE = 12
         const val EPISODE_BATCH_SIZE = 40
+        const val SEARCH_FIRST_BATCH_SIZE = 8
         const val SEARCH_BATCH_SIZE = 20
 
         /** 按国内主流大模型（硅基流动/智谱/通义/DeepSeek）常规可用速率设定：全局并发 1，约 30 RPM */
         const val MIN_REQUEST_INTERVAL_MS = 2_000L
 
-        /** 超长剧集默认最多远程净化 3 批（120 集），其余集数保留本地规则结果 */
+        /** 首批 12 + 后续每批 40，默认最多 3 批共 92 集，其余集数保留本地规则结果 */
         const val MAX_REMOTE_EPISODE_BATCHES = 3
     }
 }

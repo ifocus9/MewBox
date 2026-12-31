@@ -7,16 +7,23 @@ import com.mewbox.tv.api.ai.AiPurifyCache
 import com.mewbox.tv.api.sync.SecretCipher
 import com.mewbox.tv.bean.AiConfig
 import com.mewbox.tv.bean.AiProtocol
+import com.mewbox.tv.bean.AiPurifyStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import okio.Buffer
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -146,10 +153,19 @@ class TitlePurificationServiceTest {
     @Test
     fun `caps remote episode batches and preserves local fallback for remaining items`() = runBlocking {
         val calls = AtomicInteger(0)
+        val batchSizes = mutableListOf<Int>()
+        val statuses = mutableListOf<AiPurifyStatus>()
         val okHttp = OkHttpClient.Builder().addInterceptor { chain ->
             val batchIndex = calls.incrementAndGet()
+            val expectedSize = if (batchIndex == 1) {
+                TitlePurificationService.EPISODE_FIRST_BATCH_SIZE
+            } else {
+                TitlePurificationService.EPISODE_BATCH_SIZE
+            }
+            val actualSize = extractInputArraySize(chain.request().body)
+            batchSizes.add(actualSize)
             val items = JsonArray(
-                (1..TitlePurificationService.EPISODE_BATCH_SIZE).map { JsonPrimitive("AI-B$batchIndex-$it") },
+                (1..expectedSize).map { JsonPrimitive("AI-B$batchIndex-$it") },
             ).toString()
             val body = buildJsonObject {
                 putJsonArray("choices") {
@@ -189,14 +205,23 @@ class TitlePurificationServiceTest {
                 apiKey = "sk-demo",
                 episodePurifyEnabled = true,
             )
-            // 200 集共 5 批，默认上限 3 批（120 集）
+            // 200 集：首批 12 + 第 2 批 40 + 第 3 批 40 = 92 集，其余保留本地规则
             val rawEpisodes = (1..200).map { "剧名.S01E${it.toString().padStart(3, '0')}.2160P.mp4" }
-            val result = service.purifyEpisodesRemote("剧名", "夸克", rawEpisodes, config)
+            val result = service.purifyEpisodesRemote(
+                vodName = "剧名",
+                flagName = "夸克",
+                rawNames = rawEpisodes,
+                config = config,
+                onStatusChange = { statuses.add(it) },
+            )
 
             assertEquals(TitlePurificationService.MAX_REMOTE_EPISODE_BATCHES, calls.get())
+            assertEquals(listOf(12, 40, 40), batchSizes)
             assertEquals("AI-B1-1", result[0])
-            assertEquals("AI-B3-40", result[119])
-            assertFalse("超出上限的分片应保留本地规则而非 AI 输出", result[120].startsWith("AI-"))
+            assertEquals("AI-B1-12", result[11])
+            assertEquals("AI-B3-40", result[91])
+            assertFalse("超出上限的分片应保留本地规则而非 AI 输出", result[92].startsWith("AI-"))
+            assertEquals(AiPurifyStatus.Success(fromCache = false, partial = true), statuses.last())
             assertNullCacheMissForFullList(cacheFile, config.modelFingerprint, rawEpisodes)
         } finally {
             scope.cancel()
@@ -209,6 +234,7 @@ class TitlePurificationServiceTest {
     fun `throttles remote calls and aborts remaining chunks on http 429`() = runBlocking {
         val calls = AtomicInteger(0)
         val sleeps = mutableListOf<Long>()
+        val statuses = mutableListOf<AiPurifyStatus>()
         var fakeTime = 1_000L
         var return429OnSecondCall = false
 
@@ -223,8 +249,13 @@ class TitlePurificationServiceTest {
                     .body("""{"error":{"message":"rate limit exceeded"}}""".toResponseBody("application/json".toMediaType()))
                     .build()
             } else {
+                val expectedSize = if (count == 1) {
+                    TitlePurificationService.EPISODE_FIRST_BATCH_SIZE
+                } else {
+                    TitlePurificationService.EPISODE_BATCH_SIZE
+                }
                 val items = JsonArray(
-                    (1..TitlePurificationService.EPISODE_BATCH_SIZE).map { JsonPrimitive("AI-$count-$it") },
+                    (1..expectedSize).map { JsonPrimitive("AI-$count-$it") },
                 ).toString()
                 val body = buildJsonObject {
                     putJsonArray("choices") {
@@ -270,19 +301,253 @@ class TitlePurificationServiceTest {
 
             return429OnSecondCall = true
             val rawEpisodes = (1..120).map { "剧名.S01E${it.toString().padStart(3, '0')}.mp4" }
-            val result = service.purifyEpisodesRemote("剧名", "线路1", rawEpisodes, config)
+            val result = service.purifyEpisodesRemote(
+                vodName = "剧名",
+                flagName = "线路1",
+                rawNames = rawEpisodes,
+                config = config,
+                onStatusChange = { statuses.add(it) },
+            )
 
-            // 第 1 批成功，第 2 批触发 429，第 3 批不再请求
+            // 第 1 批（12集）成功，第 2 批触发 429，第 3 批不再请求
             assertEquals(2, calls.get())
             assertEquals(listOf(2_000L), sleeps)
             assertEquals("AI-1-1", result[0])
-            assertFalse(result[40].startsWith("AI-"))
-            assertFalse(result[80].startsWith("AI-"))
+            assertEquals("AI-1-12", result[11])
+            assertFalse(result[12].startsWith("AI-"))
+            val finalStatus = statuses.last() as AiPurifyStatus.Success
+            assertTrue(finalStatus.partial)
+            assertFalse(finalStatus.fromCache)
+            assertTrue(finalStatus.failureReason.orEmpty().contains("429"))
         } finally {
             scope.cancel()
             storeFile.delete()
             cacheFile.delete()
         }
+    }
+
+    @Test
+    fun `splits 50 episodes into 12 and 38 then hits full-list cache`() = runBlocking {
+        val calls = AtomicInteger(0)
+        val batchSizes = mutableListOf<Int>()
+        val okHttp = OkHttpClient.Builder().addInterceptor { chain ->
+            val batchIndex = calls.incrementAndGet()
+            val actualSize = extractInputArraySize(chain.request().body)
+            batchSizes.add(actualSize)
+            val items = JsonArray(
+                (1..actualSize).map { JsonPrimitive("AI-EP$batchIndex-$it") },
+            ).toString()
+            val body = buildJsonObject {
+                putJsonArray("choices") {
+                    add(buildJsonObject {
+                        put("message", buildJsonObject { put("content", items) })
+                    })
+                }
+            }.toString()
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val storeFile = File.createTempFile("ai_settings_50_", ".preferences_pb").apply { delete(); deleteOnExit() }
+        val cacheFile = File.createTempFile("ai_service_50_", ".json").apply { delete(); deleteOnExit() }
+        try {
+            val store = PreferenceDataStoreFactory.create(scope = scope) { storeFile }
+            val repo = AiConfigRepository(store, FakeCipher())
+            val service = TitlePurificationService(
+                configRepository = repo,
+                aiClient = AiClient(okHttp),
+                cache = AiPurifyCache(cacheFile),
+                minRequestIntervalMs = 0L,
+                nowMs = { 0L },
+                sleepMs = {},
+            )
+            val config = AiConfig(
+                protocol = AiProtocol.OPENAI_CHAT,
+                baseUrl = "https://api.example.com/v1",
+                modelId = "deepseek-chat",
+                apiKey = "sk-demo",
+                episodePurifyEnabled = true,
+            )
+            val rawEpisodes = (1..50).map { "剧名.S01E${it.toString().padStart(2, '0')}.2160P.mp4" }
+
+            val firstStatuses = mutableListOf<AiPurifyStatus>()
+            val first = service.purifyEpisodesRemote(
+                vodName = "剧名",
+                flagName = "夸克",
+                rawNames = rawEpisodes,
+                config = config,
+                onStatusChange = { firstStatuses.add(it) },
+            )
+            assertEquals(listOf(12, 38), batchSizes)
+            assertEquals("AI-EP1-1", first[0])
+            assertEquals("AI-EP2-38", first[49])
+            assertEquals(AiPurifyStatus.Running, firstStatuses.first())
+            assertEquals(AiPurifyStatus.Success(fromCache = false, partial = false), firstStatuses.last())
+
+            val secondStatuses = mutableListOf<AiPurifyStatus>()
+            val second = service.purifyEpisodesRemote(
+                vodName = "剧名",
+                flagName = "夸克",
+                rawNames = rawEpisodes,
+                config = config,
+                onStatusChange = { secondStatuses.add(it) },
+            )
+            assertEquals(2, calls.get())
+            assertEquals(first, second)
+            assertEquals(listOf<AiPurifyStatus>(AiPurifyStatus.Success(fromCache = true, partial = false)), secondStatuses)
+        } finally {
+            scope.cancel()
+            storeFile.delete()
+            cacheFile.delete()
+        }
+    }
+
+    @Test
+    fun `splits 15 search titles into 8 and 7 and emits success status`() = runBlocking {
+        val batchSizes = mutableListOf<Int>()
+        val statuses = mutableListOf<AiPurifyStatus>()
+        val okHttp = OkHttpClient.Builder().addInterceptor { chain ->
+            val actualSize = extractInputArraySize(chain.request().body)
+            batchSizes.add(actualSize)
+            val items = JsonArray(
+                (1..actualSize).map { JsonPrimitive("纯净片名-${batchSizes.size}-$it") },
+            ).toString()
+            val body = buildJsonObject {
+                putJsonArray("choices") {
+                    add(buildJsonObject {
+                        put("message", buildJsonObject { put("content", items) })
+                    })
+                }
+            }.toString()
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val storeFile = File.createTempFile("ai_settings_s15_", ".preferences_pb").apply { delete(); deleteOnExit() }
+        val cacheFile = File.createTempFile("ai_service_s15_", ".json").apply { delete(); deleteOnExit() }
+        try {
+            val store = PreferenceDataStoreFactory.create(scope = scope) { storeFile }
+            val repo = AiConfigRepository(store, FakeCipher())
+            val service = TitlePurificationService(
+                configRepository = repo,
+                aiClient = AiClient(okHttp),
+                cache = AiPurifyCache(cacheFile),
+                minRequestIntervalMs = 0L,
+                nowMs = { 0L },
+                sleepMs = {},
+            )
+            val config = AiConfig(
+                protocol = AiProtocol.OPENAI_CHAT,
+                baseUrl = "https://api.example.com/v1",
+                modelId = "qwen-turbo",
+                apiKey = "sk-demo",
+                searchTitlePurifyEnabled = true,
+            )
+            val rawTitles = (1..15).map { "【夸克】影片$it 4K HDR" }
+            val result = service.purifySearchTitlesRemote(
+                rawTitles = rawTitles,
+                config = config,
+                onStatusChange = { statuses.add(it) },
+            )
+            assertEquals(listOf(8, 7), batchSizes)
+            assertEquals(15, result.size)
+            assertEquals("纯净片名-1-1", result[rawTitles[0]])
+            assertEquals("纯净片名-2-7", result[rawTitles[14]])
+            assertEquals(AiPurifyStatus.Running, statuses.first())
+            assertEquals(AiPurifyStatus.Success(fromCache = false, partial = false), statuses.last())
+        } finally {
+            scope.cancel()
+            storeFile.delete()
+            cacheFile.delete()
+        }
+    }
+
+    @Test
+    fun `emits fallback status with reason when all remote calls return http 500`() = runBlocking {
+        val okHttp = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(500)
+                .message("Internal Server Error")
+                .body("""{"error":{"message":"server down"}}""".toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val storeFile = File.createTempFile("ai_settings_fb_", ".preferences_pb").apply { delete(); deleteOnExit() }
+        val cacheFile = File.createTempFile("ai_service_fb_", ".json").apply { delete(); deleteOnExit() }
+        try {
+            val store = PreferenceDataStoreFactory.create(scope = scope) { storeFile }
+            val repo = AiConfigRepository(store, FakeCipher())
+            val service = TitlePurificationService(
+                configRepository = repo,
+                aiClient = AiClient(okHttp),
+                cache = AiPurifyCache(cacheFile),
+                minRequestIntervalMs = 0L,
+                nowMs = { 0L },
+                sleepMs = {},
+            )
+            val config = AiConfig(
+                protocol = AiProtocol.OPENAI_CHAT,
+                baseUrl = "https://api.example.com/v1",
+                modelId = "gpt-4o-mini",
+                apiKey = "sk-demo",
+                episodePurifyEnabled = true,
+                searchTitlePurifyEnabled = true,
+            )
+
+            val epStatuses = mutableListOf<AiPurifyStatus>()
+            service.purifyEpisodesRemote(
+                vodName = "繁花",
+                flagName = "夸克",
+                rawNames = listOf("繁花.S01E01.2160P.mp4", "繁花.S01E02.2160P.mp4"),
+                config = config,
+                onStatusChange = { epStatuses.add(it) },
+            )
+            val epFinal = epStatuses.last() as AiPurifyStatus.Fallback
+            assertFalse(epFinal.reason.isNullOrBlank())
+
+            val searchStatuses = mutableListOf<AiPurifyStatus>()
+            service.purifySearchTitlesRemote(
+                rawTitles = listOf("【阿里云盘】繁花 2160P HDR 全30集"),
+                config = config,
+                onStatusChange = { searchStatuses.add(it) },
+            )
+            val searchFinal = searchStatuses.last() as AiPurifyStatus.Fallback
+            assertFalse(searchFinal.reason.isNullOrBlank())
+        } finally {
+            scope.cancel()
+            storeFile.delete()
+            cacheFile.delete()
+        }
+    }
+
+    private fun extractInputArraySize(body: okhttp3.RequestBody?): Int {
+        requireNotNull(body) { "request body must not be null" }
+        val buffer = Buffer()
+        body.writeTo(buffer)
+        val root = Json.parseToJsonElement(buffer.readUtf8()).jsonObject
+        val userContent = root["messages"]?.jsonArray
+            ?.lastOrNull()?.jsonObject
+            ?.get("content")?.jsonPrimitive?.contentOrNull
+            .orEmpty()
+        val arrayStart = userContent.indexOf('[')
+        val arrayEnd = userContent.lastIndexOf(']')
+        require(arrayStart in 0 until arrayEnd) { "JSON array not found in prompt: $userContent" }
+        return Json.parseToJsonElement(userContent.substring(arrayStart, arrayEnd + 1)).jsonArray.size
     }
 
     private fun assertNullCacheMissForFullList(

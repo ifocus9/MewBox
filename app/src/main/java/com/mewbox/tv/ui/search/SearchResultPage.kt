@@ -43,7 +43,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.capsule.ContinuousCapsule
+import com.mewbox.tv.bean.AiPurifyStatus
 import com.mewbox.tv.bean.Vod
+import com.mewbox.tv.ui.components.AiPurifyStatusBadge
 import com.mewbox.tv.ui.components.EmptyState
 import com.mewbox.tv.ui.components.MewIndeterminateProgressBar
 import com.mewbox.tv.ui.components.VodCard
@@ -161,6 +163,11 @@ fun SearchResultPage(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+
+                    if (state.titlePurifyStatus !is AiPurifyStatus.Hidden) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        AiPurifyStatusBadge(status = state.titlePurifyStatus)
                     }
                 }
 
