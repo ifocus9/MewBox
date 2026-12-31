@@ -6,7 +6,6 @@ import com.mewbox.tv.api.ai.AiClient
 import com.mewbox.tv.api.ai.AiConfigRepository
 import com.mewbox.tv.bean.AiConfig
 import com.mewbox.tv.bean.AiProtocol
-import com.mewbox.tv.bean.AiProvider
 import com.mewbox.tv.domain.ai.TitlePurificationService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -26,10 +25,9 @@ sealed interface AiTestStatus {
 
 data class AiSettingsUiState(
     val loaded: Boolean = false,
-    val provider: AiProvider = AiProvider.OPENAI,
     val protocol: AiProtocol = AiProtocol.OPENAI_CHAT,
-    val baseUrl: String = AiProvider.OPENAI.defaultBaseUrl,
-    val modelId: String = AiProvider.OPENAI.defaultModelId,
+    val baseUrl: String = "",
+    val modelId: String = "",
     val apiKey: String = "",
     val episodePurifyEnabled: Boolean = false,
     val keepResourceSize: Boolean = false,
@@ -43,8 +41,7 @@ data class AiSettingsUiState(
 ) {
     val hasChanges: Boolean
         get() = loaded && (
-            provider != savedConfig.provider ||
-                protocol != savedConfig.protocol ||
+            protocol != savedConfig.protocol ||
                 baseUrl.trim() != savedConfig.baseUrl.trim() ||
                 modelId.trim() != savedConfig.modelId.trim() ||
                 apiKey.trim() != savedConfig.apiKey.trim() ||
@@ -73,7 +70,6 @@ class AiSettingsViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     loaded = true,
-                    provider = config.provider,
                     protocol = config.protocol,
                     baseUrl = config.baseUrl,
                     modelId = config.modelId,
@@ -83,23 +79,6 @@ class AiSettingsViewModel @Inject constructor(
                     searchTitlePurifyEnabled = config.searchTitlePurifyEnabled,
                     savedConfig = config,
                     cacheCount = cacheCount,
-                )
-            }
-        }
-    }
-
-    fun onProviderSelected(provider: AiProvider) {
-        testJob?.cancel()
-        _uiState.update { state ->
-            if (provider == AiProvider.CUSTOM) {
-                state.copy(provider = provider, testStatus = AiTestStatus.Idle)
-            } else {
-                state.copy(
-                    provider = provider,
-                    protocol = provider.defaultProtocol,
-                    baseUrl = provider.defaultBaseUrl,
-                    modelId = provider.defaultModelId,
-                    testStatus = AiTestStatus.Idle,
                 )
             }
         }
@@ -199,7 +178,6 @@ class AiSettingsViewModel @Inject constructor(
             aiConfigRepository.saveConfig(draft)
             _uiState.update {
                 it.copy(
-                    provider = draft.provider,
                     protocol = draft.protocol,
                     baseUrl = draft.baseUrl,
                     modelId = draft.modelId,
@@ -225,7 +203,6 @@ class AiSettingsViewModel @Inject constructor(
     }
 
     private fun AiSettingsUiState.toDraftConfig(): AiConfig = AiConfig(
-        provider = provider,
         protocol = protocol,
         baseUrl = baseUrl.trim(),
         modelId = modelId.trim(),

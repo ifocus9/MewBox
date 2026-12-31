@@ -11,7 +11,6 @@ import com.mewbox.tv.api.sync.KeyStoreCipher
 import com.mewbox.tv.api.sync.SecretCipher
 import com.mewbox.tv.bean.AiConfig
 import com.mewbox.tv.bean.AiProtocol
-import com.mewbox.tv.bean.AiProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -36,7 +35,6 @@ class AiConfigRepository internal constructor(
         cipher: KeyStoreCipher,
     ) : this(context.aiSettingsDataStore, cipher)
 
-    private val providerKey = stringPreferencesKey("provider")
     private val protocolKey = stringPreferencesKey("protocol")
     private val baseUrlKey = stringPreferencesKey("base_url")
     private val modelIdKey = stringPreferencesKey("model_id")
@@ -66,7 +64,6 @@ class AiConfigRepository internal constructor(
         val encryptedKey = cipher.encrypt(normalized.apiKey)
         memoryCachedConfig = normalized
         store.edit { prefs ->
-            prefs[providerKey] = normalized.provider.storageValue
             prefs[protocolKey] = normalized.protocol.storageValue
             prefs[baseUrlKey] = normalized.baseUrl
             prefs[modelIdKey] = normalized.modelId
@@ -85,15 +82,11 @@ class AiConfigRepository internal constructor(
     }
 
     private fun mapConfig(prefs: Preferences): AiConfig {
-        val provider = AiProvider.fromStorage(prefs[providerKey])
-        val protocol = prefs[protocolKey]?.let { AiProtocol.fromStorage(it) } ?: provider.defaultProtocol
-        val storedBaseUrl = prefs[baseUrlKey]
-        val storedModelId = prefs[modelIdKey]
+        val protocol = AiProtocol.fromStorage(prefs[protocolKey])
         return AiConfig(
-            provider = provider,
             protocol = protocol,
-            baseUrl = storedBaseUrl ?: provider.defaultBaseUrl,
-            modelId = storedModelId ?: provider.defaultModelId,
+            baseUrl = prefs[baseUrlKey].orEmpty(),
+            modelId = prefs[modelIdKey].orEmpty(),
             apiKey = cipher.decrypt(prefs[apiKeyEncKey].orEmpty()),
             episodePurifyEnabled = prefs[episodePurifyKey] ?: false,
             keepResourceSize = prefs[keepResourceSizeKey] ?: false,

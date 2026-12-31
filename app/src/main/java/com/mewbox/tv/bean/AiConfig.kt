@@ -17,84 +17,11 @@ enum class AiProtocol(
     }
 }
 
-/** 常用大模型 API 提供商预设 */
-enum class AiProvider(
-    val storageValue: String,
-    val displayName: String,
-    val defaultProtocol: AiProtocol,
-    val defaultBaseUrl: String,
-    val defaultModelId: String,
-) {
-    OPENAI(
-        storageValue = "openai",
-        displayName = "OpenAI",
-        defaultProtocol = AiProtocol.OPENAI_CHAT,
-        defaultBaseUrl = "https://api.openai.com/v1",
-        defaultModelId = "gpt-4o-mini",
-    ),
-    DEEPSEEK(
-        storageValue = "deepseek",
-        displayName = "DeepSeek",
-        defaultProtocol = AiProtocol.OPENAI_CHAT,
-        defaultBaseUrl = "https://api.deepseek.com/v1",
-        defaultModelId = "deepseek-chat",
-    ),
-    GEMINI(
-        storageValue = "gemini",
-        displayName = "Google Gemini",
-        defaultProtocol = AiProtocol.GOOGLE_GEMINI,
-        defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
-        defaultModelId = "gemini-2.5-flash",
-    ),
-    ANTHROPIC(
-        storageValue = "anthropic",
-        displayName = "Anthropic",
-        defaultProtocol = AiProtocol.ANTHROPIC_MESSAGES,
-        defaultBaseUrl = "https://api.anthropic.com/v1",
-        defaultModelId = "claude-haiku-4-5",
-    ),
-    SILICONFLOW(
-        storageValue = "siliconflow",
-        displayName = "硅基流动",
-        defaultProtocol = AiProtocol.OPENAI_CHAT,
-        defaultBaseUrl = "https://api.siliconflow.cn/v1",
-        defaultModelId = "Qwen/Qwen2.5-7B-Instruct",
-    ),
-    DASHSCOPE(
-        storageValue = "dashscope",
-        displayName = "通义千问",
-        defaultProtocol = AiProtocol.OPENAI_CHAT,
-        defaultBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        defaultModelId = "qwen-turbo",
-    ),
-    ZHIPU(
-        storageValue = "zhipu",
-        displayName = "智谱 GLM",
-        defaultProtocol = AiProtocol.OPENAI_CHAT,
-        defaultBaseUrl = "https://open.bigmodel.cn/api/paas/v4",
-        defaultModelId = "glm-4-flash",
-    ),
-    CUSTOM(
-        storageValue = "custom",
-        displayName = "自定义",
-        defaultProtocol = AiProtocol.OPENAI_CHAT,
-        defaultBaseUrl = "",
-        defaultModelId = "",
-    ),
-    ;
-
-    companion object {
-        fun fromStorage(value: String?): AiProvider =
-            entries.firstOrNull { it.storageValue == value } ?: OPENAI
-    }
-}
-
 /** AI 大模型与标题净化配置 */
 data class AiConfig(
-    val provider: AiProvider = AiProvider.OPENAI,
     val protocol: AiProtocol = AiProtocol.OPENAI_CHAT,
-    val baseUrl: String = AiProvider.OPENAI.defaultBaseUrl,
-    val modelId: String = AiProvider.OPENAI.defaultModelId,
+    val baseUrl: String = "",
+    val modelId: String = "",
     val apiKey: String = "",
     val episodePurifyEnabled: Boolean = false,
     val keepResourceSize: Boolean = false,

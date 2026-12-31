@@ -84,12 +84,11 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mewbox.tv.bean.AiProtocol
-import com.mewbox.tv.bean.AiProvider
 import com.mewbox.tv.ui.theme.MewBoxTheme
 import com.mewbox.tv.util.AppToast
 
 /**
- * AI 大模型独立二级设置页：配置提供商、协议、服务地址、模型 ID、API Key 及标题净化开关。
+ * AI 大模型独立二级设置页：配置协议、服务地址、模型 ID、API Key 及标题净化开关。
  * 视觉全面接入 MewBoxTheme，自动适配深浅色模式与自定义主题色。
  */
 @Composable
@@ -140,14 +139,6 @@ fun AiSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             AiDropdownField(
-                label = "API 提供商",
-                selectedText = state.provider.displayName,
-                options = AiProvider.entries,
-                optionLabel = { it.displayName },
-                onSelect = viewModel::onProviderSelected,
-            )
-
-            AiDropdownField(
                 label = "接口协议",
                 selectedText = state.protocol.displayName,
                 options = AiProtocol.entries,
@@ -159,7 +150,7 @@ fun AiSettingsScreen(
                 label = "服务地址",
                 value = state.baseUrl,
                 onValueChange = viewModel::onBaseUrlChange,
-                placeholder = "https://api.openai.com/v1 或 http://...",
+                placeholder = "https://api.example.com/v1 或 http://...",
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Uri,
                     imeAction = ImeAction.Next,
@@ -173,7 +164,7 @@ fun AiSettingsScreen(
                 label = "模型 ID",
                 value = state.modelId,
                 onValueChange = viewModel::onModelIdChange,
-                placeholder = "gpt-4o-mini",
+                placeholder = "填写模型 ID",
                 keyboardOptions = KeyboardOptions(
                     imeAction = ImeAction.Next,
                 ),

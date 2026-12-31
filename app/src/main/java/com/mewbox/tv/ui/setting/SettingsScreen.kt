@@ -455,7 +455,7 @@ private fun SubscriptionRow(
 }
 
 private fun aiSettingSummary(config: AiConfig): String = when {
-    config.hasRemoteModel -> config.modelId.ifBlank { config.provider.displayName }
+    config.hasRemoteModel -> config.modelId.trim()
     config.episodePurifyEnabled || config.searchTitlePurifyEnabled -> "本地规则"
     else -> "未配置"
 }
